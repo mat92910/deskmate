@@ -1,0 +1,59 @@
+DESKMATE for SteamOS and CachyOS
+====================================
+
+A little companion who lives on your desktop, or on top of your games in Gaming Mode. She (or he) walks
+along the bottom of the screen, sits on your windows, and can be picked up. Three avatars come with it:
+Medea, Sora and Joeph.
+
+WHAT YOU NEED
+  - SteamOS 3.8 or later: Desktop Mode and Gaming Mode
+  - or CachyOS, or another Linux, with the KDE Plasma desktop (Wayland)
+  Nothing has to be installed first, and no password is needed.
+
+INSTALLING
+  1. Steam Machine / Steam Deck: press the Steam button, then Power, then "Switch to Desktop".
+  2. Right-click the file you got, then Extract > Extract archive here.
+  3. Open the new folder and double-click "install.sh". If you're asked, choose Execute.
+     (If a text editor opens instead: right-click install.sh > Properties > Permissions, tick
+     "Allow executing file as program", and double-click it again.)
+
+  4. When you're asked whether to add her to your Steam library, choose Yes: that's for Gaming Mode.
+
+  Or in a terminal (Konsole), from inside that folder:   bash install.sh
+  To have her start whenever you log in:                 bash install.sh --autostart
+
+  You can delete the folder afterwards. Start her from the app menu: "Deskmate".
+
+NEWER VERSIONS
+  When there's a newer version, right-click her tray icon and choose "Update now": she fetches it, installs it and
+  starts again by herself. She looks for one on github.com when she starts and every six hours.
+
+IN GAMING MODE, ON TOP OF YOUR GAMES
+  - Library > Non-Steam > Deskmate > Play. She drops in and stays, whatever you play next.
+    Steam goes straight back to her page; that's meant to happen. Now start your game.
+  - Press and hold BOTH STICKS (push them in) for a second: the controller is hers now, and the game
+    doesn't notice what you press. The buttons are shown at the top of the screen:
+      stick  move the hand         A       hold to pick her up, let go to drop her
+      X      pat her head          D-pad   bigger or smaller
+      LB RB  change avatar         Y       send her away
+      B      back to the game (this happens by itself after 45 seconds, too)
+  - Opening her again from the library also sends her away. She leaves when you switch off or go to the
+    desktop; open her again next time.
+  - The game isn't paused while you play with her. Pause it first if it matters.
+  - If you can't see her, turn off Steam's performance overlay (the "..." button, then the battery):
+    some versions of SteamOS can only show one of the two.
+
+ON THE DESKTOP
+  - Drag with the left button    pick her up by whatever you grab, and drop or throw her
+  - Right-click her              pat her head
+  - Tray icon, left-click        hide her, or bring her back
+  - Tray icon, right-click       menu: Avatar, App icon, Size, FPS target, Usage stats,
+                               Check for updates, Quit
+  She draws less often by herself while a full-screen game is running.
+  Your own avatars: put .vrm files (VRM 0.x) into the hidden folder .local/share/deskmate
+
+REMOVING IT
+  Double-click "uninstall.sh", or in a terminal:   bash uninstall.sh
+
+The avatars are for your own use: please don't pass them on or sell them.
+The program is built from open source parts, listed in the folder "licenses".

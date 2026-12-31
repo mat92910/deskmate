@@ -1,0 +1,16 @@
+# built by Rust
+/target/
+
+# the packages for friends: on the Releases page instead (made by share/make.sh)
+/To send to friends/
+
+# work in progress and history of the models: kept on the computer only
+/drafts/
+/models/
+/original/
+/blender/
+/Blender files/
+
+__pycache__/
+*.log
+.claude/

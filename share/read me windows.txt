@@ -1,0 +1,40 @@
+DESKMATE for Windows 10 and 11
+====================================
+
+A little companion who lives on your desktop. She (or he) walks along the taskbar, sits on your windows,
+and can be picked up. Three avatars come with it:
+Medea, Sora and Joeph.
+
+STARTING
+  1. Right-click the .zip file you got, choose "Extract All...", then Extract.
+     (Don't start it from inside the .zip: it needs the files beside it.)
+  2. Open the new folder and double-click "Deskmate".
+  3. Windows may say "Windows protected your PC", because this program isn't signed by a company.
+     Only if you got it from someone you trust: click "More info", then "Run anyway".
+  Nothing gets installed, and it needs no administrator rights.
+
+USING IT
+  - Drag with the left button    pick her up by whatever you grab, and drop or throw her
+  - Right-click her              pat her head
+  - Her icon at the right end of the taskbar (maybe behind the little arrow):
+      left-click                 hide her, or bring her back
+      right-click                menu: Avatar, Icon, Size, FPS target, Usage stats,
+                                 Check for updates, Quit
+  She draws less often by herself while a full-screen game is running.
+  Your own avatars: put .vrm files (VRM 0.x) into the folder "avatars".
+  To have her start with Windows: press Windows+R, type  shell:startup  and press Enter. Then drag
+  "Deskmate" into the window that opens with the right button, and choose "Create shortcuts here".
+
+NEWER VERSIONS
+  When there's a newer version, right-click her icon and choose "Update now": she fetches it and starts again by
+  herself. She looks for one on github.com when she starts and every six hours.
+
+IF SHE DOESN'T APPEAR
+  Update your graphics card's driver (from AMD, NVIDIA or Intel), then try again.
+
+REMOVING IT
+  Choose Quit from her menu and delete the folder. Her settings are in the folder that opens when you
+  press Windows+R and type  %APPDATA%\deskmate  : that can go, too.
+
+The avatars are for your own use: please don't pass them on or sell them.
+The program is built from open source parts, listed in the folder "licenses".
