@@ -276,6 +276,12 @@ struct PanelSim {
     iron: f32,
     wait: f32,
     drawn: Option<Vec<Vec3>>,
+    /// what was drawn last (seen from her hips), how fast that moved, and whether it's still catching up
+    /// after a sudden correction
+    eased: Vec<Vec3>,
+    speed: f32,
+    late: bool,
+    held: f32,
     /// (what was drawn last, for the tests)
     #[cfg(test)]
     last: Vec<Vec3>,
@@ -738,7 +744,7 @@ impl Cloth {
                         tris.extend([[q[0], q[1], q[2]], [q[1], q[3], q[2]]].into_iter().filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]));
                     }
                 }
-                PanelSim { near: if p.stiff || banner { Vec::new() } else { pos.iter().flat_map(|q| all.iter().map(|l| (l.off(*q) - 0.002).clamp(-0.03, p.margin)).collect::<Vec<_>>()).collect() }, rest, lay, order, seams, feel: feelers(p, &pos, &limbs), off: 1.0, tris, iron: 0.0, wait: 0.0, drawn: None, #[cfg(test)] last: pos.clone(), apart, drop, p: pos.clone(), shown: pos.clone(), prev: pos, pins: vec![Vec3::ZERO; p.cols], threads }
+                PanelSim { near: if p.stiff || banner { Vec::new() } else { pos.iter().flat_map(|q| all.iter().map(|l| (l.off(*q) - 0.002).clamp(-0.03, p.margin)).collect::<Vec<_>>()).collect() }, rest, lay, order, seams, feel: feelers(p, &pos, &limbs), off: 1.0, tris, iron: 0.0, wait: 0.0, drawn: None, eased: Vec::new(), speed: 0.0, late: false, held: 0.0, #[cfg(test)] last: pos.clone(), apart, drop, p: pos.clone(), shown: pos.clone(), prev: pos, pins: vec![Vec3::ZERO; p.cols], threads }
             })
             .collect();
         let plates = d.plates.iter().map(|_| None).collect();
@@ -833,6 +839,8 @@ impl Cloth {
                 }
                 s.prev = s.p.clone();
                 s.shown = s.p.clone();
+                s.eased.clear();
+                (s.speed, s.late, s.held) = (0.0, false, 0.0);
             }
             self.plates.iter_mut().for_each(|p| *p = None);
             self.solid.start = true;
@@ -914,6 +922,17 @@ impl Cloth {
                     let mut shape = (sewn - s.p[i]).clamp_length_max(0.012 + 0.028 * keep_shape) * (210.0 + 60.0 * keep_shape);
                     if let Some(g) = &goal {
                         shape = shape.lerp((g[i] - s.p[i]).clamp_length_max(0.06) * 420.0, sit);
+                    }
+                    // the further it's thrown from how it hangs, the slower it goes on, and the more it's drawn back: it
+                    // comes to rest softly instead of being stopped
+                    let mut v = v;
+                    let e = sewn - s.p[i];
+                    let far = if def.stiff || ground.is_some() { 0.0 } else { (e.length() / (s.drop[i] - s.drop[i - cols]).max(0.01) - 0.7).clamp(0.0, 1.0) };
+                    if far > 0.0 {
+                        let back = e.normalize_or_zero();
+                        let away = (v - (s.p[i - cols] - s.prev[i - cols])).dot(back).min(0.0);
+                        v -= back * (away * (1.0 - (-12.0 * far * h).exp()));
+                        shape += back * (3.0 * far);
                     }
                     s.prev[i] = s.p[i];
                     s.p[i] += v + (Vec3::NEG_Y * GRAVITY + shape) * (h * h);
@@ -1132,6 +1151,64 @@ impl Cloth {
             }
             s.drawn = Some(now);
         }
+        // what's smoothed out all at once would be seen to jump: it gets there over the next few frames
+        // (by way of shapes that have no crease and don't go through themselves, either). That's while she's held or
+        // falls, when her clothes are thrown about; on the ground it only finishes
+        for (s, def) in self.panels.iter_mut().zip(&d.panels).filter(|(_, p)| !p.stiff) {
+            if s.eased.len() != s.p.len() || ground.is_some() && !s.late {
+                continue;
+            }
+            let was: Vec<Vec3> = s.eased.iter().map(|q| body.transform_point3(*q)).collect();
+            let want = s.drawn.as_ref().unwrap_or(&s.shown);
+            let far = (def.cols..want.len()).filter(|i| def.nodes[*i] != NONE).map(|i| (want[i] - was[i]).length()).fold(0.0, f32::max);
+            let most = (s.speed + 90.0 * dt) * dt;
+            s.late = far > if ground.is_some() { 0.04 } else if s.late { 0.015 } else { most.max(0.02) };
+            if !s.late {
+                continue;
+            }
+            let k = (most / far).min(1.0 - (-if ground.is_some() { 20.0 } else { 10.0 } * dt).exp());
+            let fine = |q: &[Vec3]| s.creases(def, q).is_empty() && s.tangle(q).is_none();
+            let try_all = |to: &[Vec3], straight: bool, ks: &[f32]| {
+                ks.iter().filter(|k| **k < 0.9).find_map(|&k| {
+                    let mut now = if straight { was.iter().zip(to).map(|(a, b)| a.lerp(*b, k)).collect() } else { turned(&was, to, def.cols, k) };
+                    now[..def.cols].copy_from_slice(&want[..def.cols]);
+                    let step = now.iter().zip(&was).map(|(a, b)| (*a - *b).length()).fold(0.0, f32::max);
+                    (step < 1.4 * most.max(k * far) && fine(&now)).then_some(now)
+                })
+            };
+            let ks = [k, 0.6 * k];
+            // (straight there; or else by way of how it hangs when nothing's the matter)
+            let to = try_all(want, false, &ks).or_else(|| try_all(want, true, &ks)).or_else(|| {
+                let flat = s.pressed(def, &body, ground, sit, &thighs(d, &limbs, def.cols <= BANNER));
+                try_all(&flat, false, &[k, 0.6 * k, 0.3 * k])
+            });
+            // (or point by point, each only as far as it can go: but not for ever, if it's caught)
+            let held = if to.is_some() { (s.held - dt).max(0.0) } else { s.held + dt };
+            let to = to.or_else(|| {
+                (held < 0.35).then(|| {
+                    let mut now = was.clone();
+                    now[..def.cols].copy_from_slice(&want[..def.cols]);
+                    for i in def.cols..now.len() {
+                        if def.nodes[i] == NONE {
+                            continue;
+                        }
+                        let old = now[i];
+                        for k in [1.5 * k, 0.6 * k] {
+                            now[i] = old.lerp(want[i], k);
+                            if s.creases(def, &now).is_empty() && s.tangle_of(&now, Some(i)).is_none() {
+                                break;
+                            }
+                            now[i] = old;
+                        }
+                    }
+                    now
+                })
+            }).filter(|q| fine(q)).or_else(|| try_all(want, false, &[2.0 * k, 3.0 * k]));
+            s.held = held;
+            if to.is_some() {
+                s.drawn = to;
+            }
+        }
         if !plain {
             let mut drawn: Vec<Vec<Vec3>> = self.panels.iter_mut().map(|s| s.drawn.take().unwrap_or_else(|| s.shown.clone())).collect();
             let want = drawn.clone();
@@ -1242,6 +1319,13 @@ impl Cloth {
                     }
                 }
             }
+            let inv = body.inverse();
+            let now: Vec<Vec3> = shown.iter().map(|q| inv.transform_point3(*q)).collect();
+            if s.eased.len() == now.len() {
+                let went = now.iter().zip(&s.eased).enumerate().filter(|(i, _)| *i >= cols && def.nodes[*i] != NONE).map(|(_, (a, b))| (*a - *b).length()).fold(0.0, f32::max);
+                s.speed = went / dt.max(1e-3);
+            }
+            s.eased = now;
             #[cfg(test)]
             {
                 s.last = shown.clone();

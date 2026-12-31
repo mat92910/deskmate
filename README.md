@@ -150,6 +150,10 @@ shadows that follow her pose; any other VRM keeps its usual toon shading. An ava
 material with `_DeskMateSurface` (1 solid, 2 skin, 3 hair, 4 eye, 5 cloth) among its MToon float properties,
 plus `_DeskMateNormal` and `_DeskMateOrm` textures. Elsewhere she shows as an ordinary toon-shaded VRM.
 
+**Held:** her arms and legs have a weight of their own. They trail behind when she's swung, go on a little when she stops
+and come back to how they hang. The further out a joint or the swing goes, the more it's held back, so nothing stops
+dead (`Limp` and `soft` in `src/anim.rs`). In the air, her clothes ease into a sudden change of shape in the same way.
+
 **Loose clothes:** Medea's tailcoat and Sora's skirt hang under gravity, fall over her legs, and are
 swept back along the seat when she sits down (`src/cloth.rs`). Cloth never goes through itself or lies in
 a heap: strips of it can't cross, and if a sudden move would still fold it through itself, it's smoothed

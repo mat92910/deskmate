@@ -85,7 +85,7 @@ enum State {
     /// hanging upside down from the top of a monitor, head peeking in
     Peek { t: f32, x: f32, top: f32 },
     Land { t: f32 },
-    Grabbed { part: Part, t: f32, swing: f32, swing_v: f32, side: f32, start: Quat },
+    Grabbed { part: Part, t: f32, swing: f32, swing_v: f32, side: f32, start: Quat, limp: anim::Limp },
     Pet { t: f32 },
 }
 
@@ -212,6 +212,8 @@ fn smooth01(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 const GRAVITY: f32 = 9.0;
+/// Held, she swings freely this far out (rad).
+const SWING_FREE: f32 = 1.0;
 const FADE: f32 = 0.28;
 /// biggest height difference she'll step up or down while walking (e.g. between two taskbars)
 const STEP: f32 = 0.35;
@@ -589,7 +591,7 @@ impl Brain {
         // held by a leg she flips over towards the side her body is on
         let side = if hips_x >= p.x { -1.0 } else { 1.0 };
         let start = self.last_orient;
-        self.set_state(State::Grabbed { part, t: 0.0, swing: 0.0, swing_v: 0.0, side, start });
+        self.set_state(State::Grabbed { part, t: 0.0, swing: 0.0, swing_v: 0.0, side, start, limp: Default::default() });
     }
 
     /// Let go. `feet`/`hips_y` describe where her body is now, `tilt` its current rotation,
@@ -1405,22 +1407,29 @@ impl Brain {
                 }
                 placement = Placement::Standing { pos: self.pos.extend(0.0), yaw: self.yaw, tilt: up, body: up };
             }
-            State::Grabbed { part, t, swing, swing_v, side, start } => {
+            State::Grabbed { part, t, swing, swing_v, side, start, limp } => {
                 *t += dt;
                 let c = self.cursor.unwrap_or(self.pos);
                 self.pos = c;
                 let l = 0.85;
-                let sub = 4;
+                let sub = ((dt * 240.0).round() as usize).clamp(4, 24);
                 let h = dt / sub as f32;
                 for _ in 0..sub {
-                    let acc = -(GRAVITY / l) * swing.sin() - 2.2 * *swing_v - (cursor_a.x / l) * swing.cos();
+                    let mut acc = -(GRAVITY / l) * swing.sin() - 2.2 * *swing_v - (cursor_a.x / l) * swing.cos();
+                    // swung far out, she's held back more and more
+                    let far = (swing.abs() - SWING_FREE).max(0.0);
+                    acc -= swing.signum() * far * (90.0 + 500.0 * far) + 40.0 * far * *swing_v;
                     *swing_v += acc * h;
                     *swing += *swing_v * h;
+                    limp.step(*swing, acc, cursor_a.y, h);
                 }
-                *swing = swing.clamp(-1.4, 1.4);
+                // (that's never reached but by a jump)
+                if swing.abs() > 1.45 {
+                    (*swing, *swing_v) = (swing.clamp(-1.45, 1.45), 0.0);
+                }
                 let flip = (*t / FLIP_TIME).min(1.0);
                 // the swing settles in as she flips over
-                pose = anim::hang(*part, *t, *swing * flip);
+                pose = anim::hang(*part, *t, limp, flip);
                 placement = Placement::Hanging { part: *part, cursor: c.extend(0.0), swing: *swing * flip, flip, side: *side, start: *start };
             }
         }
@@ -2105,7 +2114,7 @@ mod tests {
         for _ in 0..60 {
             b.update(1.0 / 60.0, &surfaces, &met);
         }
-        b.state = State::Grabbed { part: Part::Head, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+        b.state = State::Grabbed { part: Part::Head, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
         // upright, held by the head with her hips well below the bottom edge
         b.release(Vec2::new(1.0, 98.6), 98.6 + met.hips_h, Quat::IDENTITY, 98.65, &surfaces);
         let mut clipped = false;
@@ -2135,7 +2144,7 @@ mod tests {
         for _ in 0..60 {
             b.update(1.0 / 60.0, &surfaces, &met);
         }
-        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
         let flip = Quat::from_rotation_z(std::f32::consts::PI);
         b.release(Vec2::new(4.0, 101.7 - met.hips_h), 101.7, flip, 102.5, &surfaces);
         assert!(matches!(b.state, State::Climb { behind: true, .. }), "{:?}", b.state);
@@ -2644,6 +2653,81 @@ mod tests {
         assert!(knight || tight < 30.0, "what's under her tight clothes comes through: {tight:.1} spots");
     }
 
+    /// Held and swung about, nothing about her stops dead: not the swing, not her limbs, and her clothes don't jump.
+    #[test]
+    fn swung_about_with_weight() {
+        let path = std::env::var("MEDEA_TEST_MODEL").unwrap_or("/home/claude/work/Medea.vrm".into());
+        let Ok(m) = crate::model::load(&path) else { return };
+        let Some((met, regions, surfaces)) = setup() else { return };
+        let hems: Vec<usize> = (0..m.nodes.len()).filter(|&i| m.nodes[i].children.is_empty() && m.cloth.as_ref().is_some_and(|c| c.moves(i))).collect();
+        let bones = ["leftUpperLeg", "rightUpperLeg", "leftUpperArm", "rightUpperArm"];
+        let mut all = 0;
+        for part in [Part::Head, Part::RightArm, Part::LeftLeg, Part::Body] {
+            for (name, far, quick) in [("slow", 1.5f32, 3.0f32), ("quick", 0.5, 8.0)] {
+                fastrand::seed(3);
+                let mut b = fresh(&regions, &surfaces, &met, true);
+                let mut rig = crate::rig::Rig::new(&m);
+                let start = Vec2::new(4.0, 103.0);
+                b.grab(part, start, 4.0, b.clock);
+                let dt = 1.0 / 60.0;
+                let (mut last, mut sw, mut swv, mut stuck) = (Vec3::ZERO, 0.0f32, 0.0f32, 0);
+                let (mut jolt, mut limb, mut hem) = (0.0f32, 0.0f32, 0.0f32);
+                let (mut jumps, mut ironed) = (0, 0);
+                let mut was: Vec<(Quat, Vec3)> = Vec::new();
+                let mut cloth: Vec<(Vec3, Vec3)> = Vec::new();
+                let mut path: Vec<Vec<Vec3>> = Vec::new();
+                for k in 0..420 {
+                    let t = k as f32 * dt;
+                    // (an even hand: a third of the way across, to and fro, then still)
+                    let to = if t < 3.6 { far * (t.min(3.6) * quick).sin() } else { far * (3.6 * quick).sin() };
+                    b.cursor_moved(start + Vec2::new(to, 0.0), Some(b.clock));
+                    let (pose, pl) = b.update(dt, &surfaces, &met);
+                    let Placement::Hanging { part, cursor, swing, flip, side, start } = pl else { panic!("let go") };
+                    rig.reset_pose(&m);
+                    anim::apply(&m, &mut rig, &pose);
+                    rig.root = anim::place_hanging(&m, &mut rig, part, cursor, swing, flip, side, start).0;
+                    rig.update_world(&m);
+                    let hips = rig.pos(m.humanoid["hips"]);
+                    if k == 0 { rig.reset_springs(); last = hips; }
+                    rig.carry_springs(hips - last, 0.6, dt);
+                    last = hips;
+                    rig.ground = None;
+                    rig.simulate_springs(&m, dt);
+                    let v = (swing - sw) / dt;
+                    let rots: Vec<Quat> = bones.iter().map(|n| pose.rot[anim::BONES.iter().position(|b| b == n).unwrap()]).collect();
+                    let turn = |a: Quat, b: Quat| (b * a.inverse()).to_scaled_axis() / dt;
+                    let now: Vec<(Quat, Vec3)> = rots.iter().enumerate().map(|(i, q)| (*q, was.get(i).map_or(Vec3::ZERO, |w| turn(w.0, if q.dot(w.0) < 0.0 { -*q } else { *q })))).collect();
+                    let belt = rig.world[m.humanoid["hips"]].inverse();
+                    let h: Vec<Vec3> = hems.iter().map(|&i| belt.transform_point3(rig.pos(i))).collect();
+                    let hv: Vec<(Vec3, Vec3)> = h.iter().enumerate().map(|(i, p)| (*p, cloth.get(i).map_or(Vec3::ZERO, |c| (*p - c.0) / dt))).collect();
+                    if t > 1.2 {
+                        stuck += (swing.abs() > 1.399) as usize;
+                        jolt = jolt.max((v - swv).abs().to_degrees());
+                        for (a, b) in now.iter().zip(&was) { limb = limb.max((a.1 - b.1).length().to_degrees()); }
+                        for (a, b) in hv.iter().zip(&cloth) {
+                            let j = (a.1 - b.1).length();
+                            hem = hem.max(j);
+                            jumps += (j > 6.0) as usize;
+                        }
+                    }
+                    ironed += rig.cloth.as_ref().is_some_and(|c| c.stats().1 > 0) as usize;
+                    (sw, swv, was, cloth) = (swing, v, now, hv);
+                    path.push(h);
+                }
+                // when does the cloth stay within 3 cm of where it ends up, after the hand has stopped?
+                let end: Vec<Vec3> = (0..hems.len()).map(|i| path[390..].iter().map(|p| p[i]).sum::<Vec3>() / 30.0).collect();
+                let off = |p: &Vec<Vec3>| p.iter().zip(&end).map(|(a, b)| (*a - *b).length()).sum::<f32>() / hems.len().max(1) as f32;
+                let calm = (216..390).rev().take_while(|&k| off(&path[k]) < 0.03).last().unwrap_or(390) - 216;
+                eprintln!("{part:?} {name:5}: stuck at the end {stuck:3} frames; a jolt of {jolt:5.0} deg/s in the swing, {limb:5.0} in her limbs, {hem:5.2} m/s in the hems; {jumps:3} jumps, smoothed {ironed:3} frames; clothes settled after {:.2} s", calm as f32 * dt);
+                assert!(stuck == 0 && jolt < 75.0, "{part:?} {name}: her swing stops dead ({jolt:.0} deg/s at once)");
+                assert!(limb < 45.0, "{part:?} {name}: her limbs jerk ({limb:.0} deg/s at once)");
+                all += jumps;
+            }
+        }
+        // (now and then a fold comes undone all at once: that's what's left)
+        assert!(all < 45, "her clothes jump {all} times");
+    }
+
     /// Moving about never makes her hair or clothes shake, on a real screen with its uneven frames: the
     /// tips may swing, but they don't jump to and fro from one frame to the next.
     #[test]
@@ -3014,7 +3098,7 @@ mod tests {
             for front in [0.0, 1.0] {
                 let mut b = fresh(&regions, &surfaces, &met, true);
                 b.front_climb_chance = front;
-                b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+                b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
                 b.release(Vec2::new(4.0, 101.7 - met.hips_h), 101.7, Quat::from_rotation_z(std::f32::consts::PI), 102.5, &surfaces);
                 let name = if front > 0.5 { "climbing up the front of a window" } else { "climbing up a window from behind" };
                 play(c, name, &mut b, &surfaces, &met, 7.0, |_, _| {});
@@ -3059,7 +3143,7 @@ mod tests {
         for _ in 0..60 {
             b.update(1.0 / 60.0, &surfaces, &met);
         }
-        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
         b.release(Vec2::new(4.0, 101.7 - met.hips_h), 101.7, Quat::from_rotation_z(std::f32::consts::PI), 102.5, &surfaces);
         let (edge, x0, x1) = (102.0, 2.0, 6.0);
         let dt = 1.0 / 60.0;
@@ -3117,7 +3201,7 @@ mod tests {
             b.update(1.0 / 60.0, &surfaces, &met);
         }
         let flip = Quat::from_rotation_z(std::f32::consts::PI);
-        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+        b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
         // her orientation while held upside down, as the hanging placement had it
         let mut last = flip;
         b.last_orient = flip;
@@ -3184,7 +3268,7 @@ mod tests {
                 }
                 "walking" => b.state = State::Walk { target: 5.5, off_edge: false },
                 _ => {
-                    b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY };
+                    b.state = State::Grabbed { part: Part::LeftLeg, t: 1.0, swing: 0.0, swing_v: 0.0, side: 1.0, start: Quat::IDENTITY, limp: Default::default() };
                     b.release(Vec2::new(4.0, 101.7 - met.hips_h), 101.7, Quat::from_rotation_z(std::f32::consts::PI), 102.5, &surfaces);
                 }
             }
