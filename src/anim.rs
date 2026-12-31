@@ -1583,25 +1583,61 @@ impl Part {
     }
 }
 
-/// Hanging pose for each grabbed part. `kick` animates struggling; `swing` is the pendulum angle (rad).
-pub fn hang(part: Part, t: f32, swing: f32) -> Pose {
+/// As far as `x`, but slower and slower towards `lo` and `hi` (either side of 0): a joint that's stretched
+/// comes to rest against its muscles, not against a wall.
+pub fn soft(x: f32, lo: f32, hi: f32) -> f32 {
+    let most = if x < 0.0 { lo } else { hi };
+    most * (x / most).tanh()
+}
+
+/// Her limbs while she's held: they have a weight of their own, so they trail behind when she's swung, go on a little
+/// when she stops, and come back to how they hang when they're relaxed. (angle, speed) in degrees and seconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limp {
+    pub legs: (f32, f32),
+    pub arms: (f32, f32),
+    pub knees: (f32, f32),
+}
+
+impl Limp {
+    /// `swing`: how far she's swung out (rad), `turn`: how that's speeding up (rad/s²), `lift`: how the hand
+    /// that holds her is speeding up upwards (m/s²).
+    pub fn step(&mut self, swing: f32, turn: f32, lift: f32, h: f32) {
+        // (pull towards rest, how soon it settles, how much of a jerk it takes)
+        for (x, rest, w, damp, push) in [
+            (&mut self.legs, swing.to_degrees() * 0.12, 6.5, 0.45, -0.20 * turn.to_degrees()),
+            (&mut self.arms, swing.to_degrees() * 0.18, 7.5, 0.45, -0.32 * turn.to_degrees()),
+            (&mut self.knees, 0.0, 8.0, 0.42, -40.0 * lift),
+        ] {
+            x.1 += (w * w * (rest - x.0) - 2.0 * damp * w * x.1 + push) * h;
+            x.0 += x.1 * h;
+        }
+    }
+}
+
+/// Hanging pose for each grabbed part. `kick` animates struggling; how her limbs trail is in `limp`, and `flip`
+/// (0..1) how much of that there is yet.
+pub fn hang(part: Part, t: f32, limp: &Limp, flip: f32) -> Pose {
     let mut p = Pose::identity();
     let k1 = (t * 7.0).sin();
     let k2 = (t * 7.0 + 2.2).sin();
-    let lag = (swing.to_degrees() * 0.6).clamp(-35.0, 35.0);
+    let legs = soft(limp.legs.0, 12.0, 12.0) * flip;
+    let arms = |lo: f32, hi: f32| soft(limp.arms.0, lo, hi) * flip;
+    // (dropped down, her legs are left behind and fold; pulled up, they're drawn straight)
+    let fold = soft(limp.knees.0, 7.0, 18.0) * flip;
     let dangle_legs = |p: &mut Pose| {
-        p.set("leftUpperLeg", rx(-10.0 + k1 * 16.0) * rz(lag * 0.3));
-        p.set("rightUpperLeg", rx(-6.0 + k2 * 16.0) * rz(lag * 0.3));
-        p.set("leftLowerLeg", rx(25.0 + k2 * 18.0));
-        p.set("rightLowerLeg", rx(30.0 + k1 * 18.0));
+        p.set("leftUpperLeg", rx(-10.0 + k1 * 16.0 - fold * 0.7) * rz(legs));
+        p.set("rightUpperLeg", rx(-6.0 + k2 * 16.0 - fold * 0.7) * rz(legs));
+        p.set("leftLowerLeg", rx(25.0 + k2 * 18.0 + fold));
+        p.set("rightLowerLeg", rx(30.0 + k1 * 18.0 + fold));
         p.set("leftFoot", rx(25.0));
         p.set("rightFoot", rx(25.0));
     };
     match part {
         Part::Head => {
             arms_down(&mut p, 10.0, 14.0 + k1 * 6.0);
-            p.mul("leftUpperArm", rx(-28.0 + k2 * 12.0) * rz(lag * 0.5));
-            p.mul("rightUpperArm", rx(-28.0 + k1 * 12.0) * rz(lag * 0.5));
+            p.mul("leftUpperArm", rx(-28.0 + k2 * 12.0) * rz(arms(17.5, 17.5)));
+            p.mul("rightUpperArm", rx(-28.0 + k1 * 12.0) * rz(arms(17.5, 17.5)));
             dangle_legs(&mut p);
             p.set("neck", rx(-10.0));
             p.e("angry", 0.7).e("o", 0.3).e("blink_l", 0.0);
@@ -1612,7 +1648,7 @@ pub fn hang(part: Part, t: f32, swing: f32) -> Pose {
             p.set(&format!("{held}UpperArm"), rz(sh * 75.0));
             p.set(&format!("{held}LowerArm"), Quat::IDENTITY);
             p.set(&format!("{held}Shoulder"), rz(sh * 14.0));
-            p.set(&format!("{free}UpperArm"), rx(-16.0 + k1 * 8.0) * rz(sh * (67.0 + (lag * sh * 0.5).min(5.0))));
+            p.set(&format!("{free}UpperArm"), rx(-16.0 + k1 * 8.0) * rz(sh * 65.0 + if sh > 0.0 { arms(17.5, 8.0) } else { arms(8.0, 17.5) }));
             p.set(&format!("{free}LowerArm"), ry(sh * (20.0 + k2 * 10.0)));
             p.set("spine", rz(sh * 6.0));
             p.set("chest", rz(sh * 5.0));
@@ -1628,8 +1664,8 @@ pub fn hang(part: Part, t: f32, swing: f32) -> Pose {
             p.set(&format!("{free}UpperLeg"), rx(-35.0 + k1 * 20.0));
             p.set(&format!("{free}LowerLeg"), rx(75.0 + k2 * 20.0));
             // arms reach "up" in the body frame, which is down once she hangs upside-down
-            p.set("leftUpperArm", rz(58.0 + k1 * 8.0 + (lag * 0.3).clamp(-10.0, 10.0)));
-            p.set("rightUpperArm", rz(-58.0 - k2 * 8.0 + (lag * 0.3).clamp(-10.0, 10.0)));
+            p.set("leftUpperArm", rz(58.0 + k1 * 8.0 + arms(10.0, 10.0)));
+            p.set("rightUpperArm", rz(-58.0 - k2 * 8.0 + arms(10.0, 10.0)));
             p.set("leftLowerArm", ry(-15.0));
             p.set("rightLowerArm", ry(15.0));
             p.set("spine", rx(-4.0));
@@ -1645,10 +1681,11 @@ pub fn hang(part: Part, t: f32, swing: f32) -> Pose {
             p.set("neck", rx(10.0));
             p.set("head", rx(5.0 + k1 * 4.0));
             arms_down(&mut p, 0.0, 15.0);
-            p.mul("leftUpperArm", rx(-80.0 + k1 * 10.0));
-            p.mul("rightUpperArm", rx(-80.0 + k2 * 10.0));
-            p.set("leftUpperLeg", rx(-80.0 + k2 * 8.0));
-            p.set("rightUpperLeg", rx(-80.0 + k1 * 8.0));
+            // (face down and half turned away: what's sideways on the screen is forwards and backwards for her)
+            p.mul("leftUpperArm", rx(-80.0 + k1 * 10.0 - arms(14.0, 14.0)));
+            p.mul("rightUpperArm", rx(-80.0 + k2 * 10.0 - arms(14.0, 14.0)));
+            p.set("leftUpperLeg", rx(-80.0 + k2 * 8.0 - legs));
+            p.set("rightUpperLeg", rx(-80.0 + k1 * 8.0 - legs));
             p.set("leftLowerLeg", rx(15.0 + k1 * 15.0));
             p.set("rightLowerLeg", rx(15.0 + k2 * 15.0));
             p.e("sorrow", 0.8).e("blink", 0.4);

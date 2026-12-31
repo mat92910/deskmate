@@ -116,7 +116,7 @@ pub fn run(model_path: &str, out: &str) -> Result<()> {
         cells.push((
             name,
             Box::new(move |m: &Model, rig: &mut Rig| {
-                let p = anim::hang(part, 0.3, 0.2);
+                let p = anim::hang(part, 0.3, &anim::Limp { legs: (2.0, 0.0), arms: (3.0, 0.0), knees: (0.0, 0.0) }, 1.0);
                 rig.reset_pose(m);
                 anim::apply(m, rig, &p);
                 let (root, _) = place_hanging(m, rig, part, cursor, 0.2, 1.0, 1.0, glam::Quat::IDENTITY);
@@ -248,7 +248,8 @@ pub fn run(model_path: &str, out: &str) -> Result<()> {
 }
 
 /// Film her: the real behaviour, stepped at 60 frames a second, drawn every `FILM_EVERY` steps into
-/// `out`/0000.png… `what` is `[state@]action[+pet]`: see `Brain::stage`. The camera goes with her
+/// `out`/0000.png… `what` is `[state@]action[+pet]`: see `Brain::stage`. (Or `held:head`, `held:arm`, `held:leg`,
+/// `held:body`: swung to and fro by that, FILM_FAR metres, FILM_QUICK radians a second.) The camera goes with her
 /// (over a floor marked every 10 cm) unless FILM_FIXED is set. Also writes `out`/joints.csv: time,
 /// then where each joint is.
 fn film(what: &str, mut m: Model, mut hand: crate::pethand::PetHand, mut r: Renderer, mut rig: Rig, met: anim::Metrics, out: &str) -> Result<()> {
@@ -315,6 +316,16 @@ fn film(what: &str, mut m: Model, mut hand: crate::pethand::PetHand, mut r: Rend
             } else {
                 b.stage(act, b.pos.x, &surfaces);
             }
+        }
+        // `held:head`, `held:arm`, `held:leg`, `held:body`: picked up, swung to and fro and held still again
+        if let (Some(by), true) = (act.strip_prefix("held:"), f >= warm) {
+            let at = Vec2::new(20.0, 3.4);
+            if f == warm {
+                let part = match by { "head" => anim::Part::Head, "arm" => anim::Part::RightArm, "leg" => anim::Part::LeftLeg, _ => anim::Part::Body };
+                b.grab(part, at, 20.0, 0.0);
+            }
+            let (t, far, quick) = ((f - warm) as f32 * dt, num("FILM_FAR", 1.0), num("FILM_QUICK", 4.0));
+            b.cursor_moved(at + Vec2::new(far * (t.min(3.6) * quick).sin(), 0.0), Some(f as f64 * dt as f64));
         }
         let (pose, placement) = b.update(dt, &surfaces, &met);
         let prev = rig.pos(m.humanoid["hips"]);
