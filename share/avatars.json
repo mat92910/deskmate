@@ -21,5 +21,12 @@
    "9fbf0d289e6f576ae179f86f245643ae164777a152856de586cbc60ca9fb8af7",
    "9a420af8065e0dcae5eaa812ba5eef701ca183effa8e8224f03406bf068dcf39"
   ]
+ },
+ "Erune": {
+  "since": "1.17.0",
+  "files": [
+   "e334fe744d46ebbdf0d5f314933c101e7bc68c61cb5021523ad44f0b2a890d6e",
+   "d27c3b61e6ab06fd92f030810d1e3904b83236b0515b552524e63aa6cf523d46"
+  ]
  }
 }
