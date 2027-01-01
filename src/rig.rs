@@ -689,6 +689,47 @@ mod tests {
         }
     }
 
+    /// Held upside down, her skirt or coat falls the other way; the right way up again, it's back as it was.
+    #[test]
+    fn clothes_fall_when_she_is_upside_down() {
+        let path = std::env::var("MEDEA_TEST_MODEL").unwrap_or_default();
+        let Ok(m) = crate::model::load(&path) else { return };
+        let Some(c) = &m.cloth else { return };
+        let mut rig = Rig::new(&m);
+        let met = crate::anim::metrics(&m, &rig);
+        // (how far the lowest row of each loose piece hangs below where it's sewn on, as part of its length)
+        let hangs = |rig: &Rig| -> Vec<f32> {
+            c.panels.iter().filter(|p| !p.stiff).map(|p| {
+                let of: Vec<f32> = (0..p.cols).filter_map(|k| {
+                    let col: Vec<usize> = (0..p.rows).map(|r| p.nodes[r * p.cols + k]).filter(|n| *n != crate::cloth::NONE).collect();
+                    let long: f32 = col.windows(2).map(|w| (rig.pos(w[0]) - rig.pos(w[1])).length()).sum();
+                    (long > 0.12).then(|| (rig.pos(col[0]).y - rig.pos(*col.last().unwrap()).y) / long)
+                }).collect();
+                of.iter().sum::<f32>() / of.len().max(1) as f32
+            }).collect()
+        };
+        let fps = 60.0;
+        let mut seen = Vec::new();
+        for k in 0..(11.0 * fps) as usize {
+            let t = k as f32 / fps;
+            let p = crate::anim::idle(t, (0.0, 0.0));
+            rig.reset_pose(&m);
+            crate::anim::apply(&m, &mut rig, &p);
+            let over = Quat::from_rotation_z(std::f32::consts::PI * ((t - 1.0).clamp(0.0, 1.0) - (t - 6.0).clamp(0.0, 1.0)));
+            rig.root = Mat4::from_translation(Vec3::Y * 3.0) * Mat4::from_quat(over) * crate::anim::place_standing(&m, p.offset, 10.0, Quat::IDENTITY, p.body, met.hips_h);
+            rig.update_world(&m);
+            if k == 0 {
+                rig.reset_springs();
+            }
+            rig.simulate_springs(&m, 1.0 / fps);
+            if k == (5.9 * fps) as usize || k == (10.9 * fps) as usize {
+                seen.push(hangs(&rig));
+            }
+        }
+        println!("how far down it hangs, 1 is straight: upside down {:.2?}, upright again {:.2?}", seen[0], seen[1]);
+        assert!(seen.iter().flatten().all(|h| *h > 0.75), "it doesn't fall: {seen:.2?}");
+    }
+
     /// Long clothes that hold their shape have it while she stands, flow when she's off, and go back to it
     /// without a jerk once she's stopped.
     #[test]

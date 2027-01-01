@@ -202,6 +202,114 @@ pub mod check {
         tight: Vec<[u32; 4]>,
     }
 
+    /// Pieces that hang by each other without being sewn together: a braid and the hair it comes out of, the
+    /// frills of a sleeve and the long cloth that falls from it.
+    pub struct Apart {
+        /// (name, its triangles: part and corners)
+        pieces: Vec<(&'static str, Vec<(usize, [usize; 3])>)>,
+        /// which of them go through each other as she's made, by triangle
+        made: Vec<std::collections::HashSet<(usize, usize)>>,
+    }
+
+    impl Apart {
+        const PAIRS: [(usize, usize); 4] = [(0, 1), (2, 3), (4, 2), (4, 3)];
+
+        pub fn new(m: &Model, rig: &mut Rig) -> Option<Apart> {
+            let mut of: Vec<Option<usize>> = vec![None; m.nodes.len()];
+            for g in m.springs.iter().filter(|g| g.root.is_some()) {
+                let mut todo = g.roots.clone();
+                while let Some(n) = todo.pop() {
+                    of[n] = Some(0);
+                    todo.extend(&m.nodes[n].children);
+                }
+            }
+            of[*m.humanoid.get("head")?] = Some(1);
+            for (i, n) in m.nodes.iter().enumerate() {
+                if n.name.starts_with("Bit") || n.name.starts_with("Drop") {
+                    of[i] = Some(4);
+                } else if n.name.starts_with("Coat_") && n.name.ends_with("Arm") {
+                    of[i] = Some(2);
+                }
+            }
+            let mut pieces = vec![("braid", vec![]), ("hair", vec![]), ("frills", vec![]), ("blue frill", vec![]), ("long cloth", vec![])];
+            for (pi, p) in m.prims.iter().enumerate() {
+                let hair = m.materials[p.material].name.starts_with("Hair");
+                // (a frill is known by its colour on the palette)
+                for t in p.indices.chunks_exact(3) {
+                    let t = [t[0] as usize, t[1] as usize, t[2] as usize];
+                    let all = |k: usize| t.iter().all(|&v| (0..4).filter(|&i| of[p.joints[v][i] as usize] == Some(k)).map(|i| p.weights[v][i]).sum::<f32>() > 0.95);
+                    if hair {
+                        (0..2).filter(|&k| all(k)).for_each(|k| pieces[k].1.push((pi, t)));
+                    } else if all(4) {
+                        pieces[4].1.push((pi, t));
+                    } else if all(2) {
+                        pieces[if Self::blue(m, p, t[0]) { 3 } else { 2 }].1.push((pi, t));
+                    }
+                }
+            }
+            if pieces[0].1.is_empty() {
+                return None;
+            }
+            let mut a = Apart { pieces, made: vec![] };
+            rig.skin(m);
+            a.made = (0..4).map(|k| a.through(rig, k).into_iter().collect()).collect();
+            Some(a)
+        }
+
+        fn blue(m: &Model, p: &Primitive, v: usize) -> bool {
+            let Some(t) = m.materials[p.material].tex.and_then(|t| m.textures.get(t)) else { return false };
+            let (x, y) = ((p.uvs[v].x * t.width as f32) as u32 % t.width, (p.uvs[v].y * t.height as f32) as u32 % t.height);
+            let i = ((y * t.width + x) * 4) as usize;
+            t.rgba[i + 2] as f32 > t.rgba[i] as f32 * 1.25
+        }
+
+        /// The triangles of one piece that cross one of the other's.
+        fn through(&self, rig: &Rig, k: usize) -> Vec<(usize, usize)> {
+            const BOX: f32 = 0.02;
+            let (a, b) = Self::PAIRS[k];
+            let at = |&(p, t): &(usize, [usize; 3])| t.map(|v| Vec3::from(rig.verts[p][v].pos));
+            let key = |v: Vec3| (v / BOX).floor().as_ivec3();
+            let other: Vec<[Vec3; 3]> = self.pieces[b].1.iter().map(at).collect();
+            let mut boxes = std::collections::HashMap::<glam::IVec3, Vec<u32>>::new();
+            let each = |t: &[Vec3; 3], f: &mut dyn FnMut(glam::IVec3)| {
+                let (lo, hi) = (key(t[0].min(t[1]).min(t[2])), key(t[0].max(t[1]).max(t[2])));
+                for x in lo.x..=hi.x {
+                    for y in lo.y..=hi.y {
+                        for z in lo.z..=hi.z {
+                            f(glam::IVec3::new(x, y, z));
+                        }
+                    }
+                }
+            };
+            other.iter().enumerate().for_each(|(i, t)| each(t, &mut |c| boxes.entry(c).or_default().push(i as u32)));
+            let mut out = Vec::new();
+            for (i, t) in self.pieces[a].1.iter().map(at).enumerate() {
+                let mut near: Vec<u32> = Vec::new();
+                each(&t, &mut |c| near.extend(boxes.get(&c).into_iter().flatten()));
+                near.sort_unstable();
+                near.dedup();
+                let hit = |u: &[Vec3; 3]| (0..3).any(|e| crate::cloth::crosses(t[e], t[(e + 1) % 3], u[0], u[1], u[2]) || crate::cloth::crosses(u[e], u[(e + 1) % 3], t[0], t[1], t[2]));
+                if let Some(j) = near.into_iter().find(|&j| hit(&other[j as usize])) {
+                    out.push((i, j as usize));
+                }
+            }
+            out
+        }
+
+        /// After `Rig::skin`: how much goes through the other that doesn't as she's made (cm2 of the first), for each pair.
+        pub fn look(&self, rig: &Rig) -> [f32; 4] {
+            std::array::from_fn(|k| {
+                let made: std::collections::HashSet<usize> = self.made[k].iter().map(|x| x.0).collect();
+                let a = Self::PAIRS[k].0;
+                self.through(rig, k).iter().filter(|x| !made.contains(&x.0)).map(|x| {
+                    let (p, t) = self.pieces[a].1[x.0];
+                    let q = t.map(|v| Vec3::from(rig.verts[p][v].pos));
+                    (q[1] - q[0]).cross(q[2] - q[0]).length() * 0.5e4
+                }).sum()
+            })
+        }
+    }
+
     impl Eye {
         pub fn new(m: &Model) -> Eye {
             Eye { tight: Self::under(m), layers: layers(m), body: vec![], back: vec![], cloth: vec![], other: vec![], who: vec![] }

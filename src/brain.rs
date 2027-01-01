@@ -2477,6 +2477,10 @@ mod tests {
     fn play(c: &mut Checker, scen: &str, b: &mut Brain, surfaces: &[Surface], met: &Metrics, secs: f32, mut drive: impl FnMut(&mut Brain, f32)) {
         let dt = 1.0 / 60.0;
         let n = (secs / dt) as usize;
+        // (SCENES="held,then grab": only those, for a quick look)
+        if std::env::var("SCENES").is_ok_and(|w| !w.split(',').any(|w| scen.contains(w))) {
+            return;
+        }
         for i in 0..n {
             let t = i as f32 * dt;
             drive(b, t);
@@ -2511,6 +2515,76 @@ mod tests {
             eprintln!("  [{sev:6.1}] {scen}: {what} — {detail}");
         }
         assert!(list.is_empty(), "{} anatomy problems (see the list above)", list.len());
+    }
+
+    /// A braid stays out of the hair it hangs from, and the pieces of a sleeve out of one another, whatever she does.
+    #[test]
+    fn pieces_keep_apart() {
+        let path = std::env::var("MEDEA_TEST_MODEL").unwrap_or("/home/claude/work/Medea.vrm".into());
+        let Ok(m) = crate::model::load(&path) else { return };
+        let mut first = crate::rig::Rig::new(&m);
+        let Some(eye) = crate::cover::check::Apart::new(&m, &mut first) else { return };
+        let Some((met, regions, surfaces)) = setup() else { return };
+        let moves = ["idle", "sit", "sit-cross", "doze", "bow", "think", "cheer", "shake", "wave", "crossbody", "triceps", "lie-side", "lie-belly", "walk", "run", "stretch", "hold head", "hold leg", "hold arm", "hold left arm", "hold body"];
+        let rows = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|sc| {
+            for part in 0..4 {
+                let (m, eye, met, regions, surfaces, rows) = (&m, &eye, &met, &regions, &surfaces, &rows);
+                sc.spawn(move || {
+                    for (i, w) in moves.iter().enumerate().filter(|(i, _)| i % 4 == part) {
+                        let mut rig = crate::rig::Rig::new(m);
+                        let mut b = fresh(regions, surfaces, met, true);
+                        let start = Vec2::new(4.0, 103.0);
+                        let held = w.strip_prefix("hold ");
+                        if let Some(p) = held {
+                            b.grab(match p { "leg" => Part::LeftLeg, "arm" => Part::RightArm, "left arm" => Part::LeftArm, "head" => Part::Head, _ => Part::Body }, start, 4.0, b.clock);
+                        } else {
+                            b.stage(w, 4.0, surfaces);
+                        }
+                        let (dt, mut last, mut sum, mut n) = (1.0 / 60.0, Vec3::ZERO, [0.0f32; 4], 0.0);
+                        for k in 0..240 {
+                            let t = k as f32 * dt;
+                            if held.is_some() {
+                                b.cursor_moved(start + Vec2::new(1.5 * (t * 3.0).sin(), 0.6 * t), Some(b.clock));
+                            }
+                            let (p, pl) = b.update(dt, surfaces, met);
+                            rig.reset_pose(m);
+                            anim::apply(m, &mut rig, &p);
+                            rig.root = match pl {
+                                Placement::Standing { pos, yaw, tilt, body } => anim::place_standing(m, pos, yaw, tilt, body, met.hips_h),
+                                Placement::Hanging { part, cursor, swing, flip, side, start } => anim::place_hanging(m, &mut rig, part, cursor, swing, flip, side, start).0,
+                            };
+                            rig.update_world(m);
+                            let hips = rig.pos(m.humanoid["hips"]);
+                            if k == 0 {
+                                rig.reset_springs();
+                            } else {
+                                rig.carry_springs(hips - last, if b.is_grabbed() { 0.3 } else { 0.6 }, dt);
+                            }
+                            last = hips;
+                            rig.ground = b.ground();
+                            rig.simulate_springs(m, dt);
+                            if k >= 60 && k % 20 == 0 {
+                                rig.skin(m);
+                                let l = eye.look(&rig);
+                                (0..4).for_each(|i| sum[i] += l[i]);
+                                n += 1.0;
+                            }
+                        }
+                        rows.lock().unwrap().push((i, *w, sum.map(|x| x / n)));
+                    }
+                });
+            }
+        });
+        let mut rows = rows.into_inner().unwrap();
+        rows.sort_by_key(|r| r.0);
+        let all: [f32; 4] = std::array::from_fn(|i| rows.iter().map(|r| r.2[i]).sum::<f32>() / rows.len() as f32);
+        for (_, w, l) in &rows {
+            eprintln!("{w:14} braid through hair {:6.1} cm2, frill through frill {:6.1}, long cloth through brown {:6.1}, through blue {:6.1}", l[0], l[1], l[2], l[3]);
+        }
+        eprintln!("{:14} braid through hair {:6.1} cm2, frill through frill {:6.1}, long cloth through brown {:6.1}, through blue {:6.1}", "on average", all[0], all[1], all[2], all[3]);
+        assert!(all[0] < 12.0, "her braid goes through her hair: {:.1} cm2", all[0]);
+        assert!(all[1] < 8.0 && all[2] < 4.0 && all[3] < 3.0, "the pieces of her sleeve go through one another: {all:.1?} cm2");
     }
 
     /// Her hair in everything she does: how fast and how far the ends swing against her head, and how often
