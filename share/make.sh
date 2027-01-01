@@ -11,7 +11,7 @@ V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 OUT="$PWD/To send to friends"; W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 CACHE="$HOME/.cache"; REG="$HOME/.cargo/registry"; MING="$CACHE/medea-mingw"
 mkdir -p "$OUT/for updates" "$W/avatars" "$CACHE/medea-linux-target"
-python3 share/avatars.py "$W/avatars" Medea.vrm Sora.vrm Joeph.vrm
+python3 share/avatars.py "$W/avatars" Medea.vrm Sora.vrm Joeph.vrm Erune.vrm
 
 linux() {
     docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \

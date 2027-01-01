@@ -2,8 +2,8 @@ DESKMATE for SteamOS and CachyOS
 ====================================
 
 A little companion who lives on your desktop, or on top of your games in Gaming Mode. She (or he) walks
-along the bottom of the screen, sits on your windows, and can be picked up. Three avatars come with it:
-Medea, Sora and Joeph.
+along the bottom of the screen, sits on your windows, and can be picked up. Four avatars come with it:
+Medea, Sora, Joeph and Erune.
 
 WHAT YOU NEED
   - SteamOS 3.8 or later: Desktop Mode and Gaming Mode

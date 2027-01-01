@@ -6,7 +6,7 @@ BIN="$HOME/.local/bin/deskmate"
 rm -f "$BIN" "$HOME/.local/share/applications/deskmate.desktop" "$HOME/.config/autostart/deskmate.desktop"
 rm -f "$HOME/.local/share/icons/hicolor"/*/apps/deskmate.png
 D="$HOME/.local/share/deskmate"
-for f in Medea.vrm Sora.vrm Joeph.vrm Ember.vrm Elaina.vrm deskmate.png; do rm -f "$D/$f"; done
+for f in Medea.vrm Sora.vrm Joeph.vrm Erune.vrm Ember.vrm Elaina.vrm deskmate.png; do rm -f "$D/$f"; done
 rm -f "$D"/deskmate-*.png
 rmdir "$D" 2>/dev/null
 rm -f "$HOME/.config/deskmate/settings.json" "$HOME/.local/state/deskmate/stats.json"

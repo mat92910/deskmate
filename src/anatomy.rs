@@ -267,6 +267,8 @@ impl Body {
                 let r0 = med(d0);
                 let r1 = med(d1).or(r0).unwrap_or(0.04);
                 let r0 = r0.unwrap_or(r1);
+                // a shoe: how wide it is, not how high its heel (they pass each other side by side)
+                let (r0, r1) = if g.name.ends_with("foot") { (r0.min(met.shoe.half + 0.010), r1.min(met.shoe.half + 0.010)) } else { (r0, r1) };
                 (r0.clamp(0.02, 0.16), r1.clamp(0.02, 0.16))
             })
             .collect();

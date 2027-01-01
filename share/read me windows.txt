@@ -2,8 +2,8 @@ DESKMATE for Windows 10 and 11
 ====================================
 
 A little companion who lives on your desktop. She (or he) walks along the taskbar, sits on your windows,
-and can be picked up. Three avatars come with it:
-Medea, Sora and Joeph.
+and can be picked up. Four avatars come with it:
+Medea, Sora, Joeph and Erune.
 
 STARTING
   1. Right-click the .zip file you got, choose "Extract All...", then Extract.
