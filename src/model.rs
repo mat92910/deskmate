@@ -121,6 +121,9 @@ pub struct SpringGroup {
     /// (like `stiffness`; 0: it doesn't), and which way each bone points then, as she stands upright
     pub hold: f32,
     pub hang: HashMap<usize, Vec3>,
+    /// hair: how firmly it keeps its style where it leaves the scalp (1/s²), if not by `stiffness`. A heavy braid
+    /// bends right from there
+    pub root: Option<f32>,
 }
 
 pub struct ColliderGroup {
@@ -549,6 +552,7 @@ pub fn load(path: &str) -> Result<Model> {
                 drag: f(g, "dragForce", 0.4),
                 hit_radius: f(g, "hitRadius", 0.02),
                 hold: f(g, "deskMateHold", 0.0),
+                root: g.get("deskMateRoot").and_then(|x| x.as_f64()).map(|x| x as f32),
                 hang: g
                     .get("deskMateHang")
                     .and_then(|x| x.as_array())

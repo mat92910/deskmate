@@ -293,6 +293,9 @@ struct PanelSim {
     speed: f32,
     late: bool,
     held: f32,
+    /// how much longer it spreads out instead (see `SPREAD`), and whether it has done so this time
+    spread: f32,
+    tried: bool,
     /// (what was drawn last, for the tests)
     #[cfg(test)]
     last: Vec<Vec3>,
@@ -311,6 +314,11 @@ pub struct Cloth {
     still: f32,
     /// how calm she is, 0..1, for clothes that hold their shape then (see `Panel::hold`)
     calm: f32,
+    /// how far her clothes have turned over since she's upside down, 0..1, and how fast that goes: it takes cloth a
+    /// moment to fall (see `overturned`)
+    over: (f32, f32),
+    /// how much longer that may have left her clothes in a tangle (s)
+    turning: f32,
     /// how far she was carried since the last step, and how long that step's parts were (s)
     carried: Vec3,
     h: f32,
@@ -552,6 +560,15 @@ fn turned(a: &[Vec3], b: &[Vec3], cols: usize, k: f32) -> Vec<Vec3> {
     o
 }
 
+/// Cloth that's caught on its way over spreads out all round her first, for so long (s): from there nothing's in the way.
+const SPREAD: f32 = 0.5;
+
+/// How far she's upside down, held or falling (0..1): then her clothes fall the other way.
+fn overturned(body: &Mat4, ground: Option<f32>) -> f32 {
+    let x = if ground.is_some() { 0.0 } else { ((-0.05 - body.y_axis.y) / 0.50).clamp(0.0, 1.0) };
+    x * x * (3.0 - 2.0 * x)
+}
+
 impl PanelSim {
     /// Where everything belongs when she sits: the front on her lap, the rest swept back along the seat.
     fn seated(&self, def: &Panel, body: &Mat4, pins: &[Vec3], floor: f32, limbs: &[Limb]) -> Vec<Vec3> {
@@ -571,9 +588,27 @@ impl PanelSim {
             .collect()
     }
 
+    /// Where everything hangs as she's turned upside down (`over`, 0..1): from how it's sewn it swings outwards over
+    /// her hips, and down the other way.
+    fn fallen(&self, def: &Panel, body: &Mat4, pins: &[Vec3], over: f32) -> Vec<Vec3> {
+        let mut o = pins.to_vec();
+        for i in def.cols..self.rest.len() {
+            let q = self.rest[i % def.cols];
+            let out = body.transform_vector3(Vec3::new(q.x, 0.0, q.z)).normalize_or_zero();
+            let l = self.drop[i] - self.drop[i - def.cols];
+            let sewn = body.transform_vector3(self.rest[i] - self.rest[i - def.cols]).normalize_or(Vec3::NEG_Y);
+            // (clear of her chest and shoulders)
+            let k = (1.0 - self.drop[i - def.cols] / 0.22).max(0.0);
+            let down = (Vec3::NEG_Y + out * (0.9 * k)).normalize();
+            let way = sewn * (1.0 - over) + down * over + out * (3.0 * over * (1.0 - over));
+            o.push(o[i - def.cols] + way.normalize_or(down) * l);
+        }
+        o
+    }
+
     /// The panel with every fold smoothed out: hanging as sewn, swept back along the seat if she's
     /// sitting (`sit`), on top of whatever she's lying on.
-    fn pressed(&self, def: &Panel, body: &Mat4, ground: Option<f32>, sit: f32, limbs: &[Limb]) -> Vec<Vec3> {
+    fn pressed(&self, def: &Panel, body: &Mat4, ground: Option<f32>, sit: f32, over: f32, limbs: &[Limb]) -> Vec<Vec3> {
         let y = ground.unwrap_or(f32::NEG_INFINITY) + def.margin * 0.5;
         let pins: Vec<Vec3> = self.rest[..def.cols].iter().map(|q| body.transform_point3(*q)).collect();
         let mut o: Vec<Vec3> = self
@@ -587,6 +622,9 @@ impl PanelSim {
             .collect();
         if sit > 0.0 {
             o = turned(&o, &self.seated(def, body, &pins, y, limbs), def.cols, sit);
+        }
+        if over > 0.0 && !def.stiff {
+            o = self.fallen(def, body, &pins, over);
         }
         o
     }
@@ -774,7 +812,7 @@ impl Cloth {
                         tris.extend([[q[0], q[1], q[2]], [q[1], q[3], q[2]]].into_iter().filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]));
                     }
                 }
-                PanelSim { near: if p.stiff || banner { Vec::new() } else { pos.iter().flat_map(|q| all.iter().map(|l| (l.off(*q) - 0.002).clamp(-0.03, p.margin)).collect::<Vec<_>>()).collect() }, rest, lay, order, seams, feel: feelers(p, &pos, &limbs), off: 1.0, tris, iron: 0.0, wait: 0.0, drawn: None, eased: Vec::new(), speed: 0.0, late: false, held: 0.0, #[cfg(test)] last: pos.clone(), apart, drop, p: pos.clone(), shown: pos.clone(), prev: pos, pins: vec![Vec3::ZERO; p.cols], threads }
+                PanelSim { near: if p.stiff || banner { Vec::new() } else { pos.iter().flat_map(|q| all.iter().map(|l| (l.off(*q) - 0.002).clamp(-0.03, p.margin)).collect::<Vec<_>>()).collect() }, rest, lay, order, seams, feel: feelers(p, &pos, &limbs), off: 1.0, tris, iron: 0.0, wait: 0.0, drawn: None, eased: Vec::new(), speed: 0.0, late: false, held: 0.0, spread: 0.0, tried: false, #[cfg(test)] last: pos.clone(), apart, drop, p: pos.clone(), shown: pos.clone(), prev: pos, pins: vec![Vec3::ZERO; p.cols], threads }
             })
             .collect();
         let plates = d.plates.iter().map(|_| None).collect();
@@ -809,7 +847,7 @@ impl Cloth {
             Solid { contacts: Contacts::new(tris, piece), at: sewn.clone(), sewn, start: true, trapped: Vec::new(), mixed: true, piece: of.clone(), over: over.clone(), out }
         };
         let (solid, seen) = (whole(false), whole(true));
-        Cloth { solid, seen, #[cfg(test)] short: 0.0, #[cfg(test)] plain: std::env::var_os("MEDEA_TEST_PLAIN").is_some(), panels, plates, lift: vec![0.0; d.plates.len()], limbs: Vec::new(), body: Mat4::IDENTITY, fresh: true, still: 0.0, calm: 1.0, carried: Vec3::ZERO, h: STEP }
+        Cloth { solid, seen, #[cfg(test)] short: 0.0, #[cfg(test)] plain: std::env::var_os("MEDEA_TEST_PLAIN").is_some(), panels, plates, lift: vec![0.0; d.plates.len()], limbs: Vec::new(), body: Mat4::IDENTITY, fresh: true, still: 0.0, calm: 1.0, over: (0.0, 0.0), turning: 0.0, carried: Vec3::ZERO, h: STEP }
     }
 
     /// Start again from how the clothes were cut (after a jump, or a change of size).
@@ -855,7 +893,7 @@ impl Cloth {
         if self.fresh || self.limbs.len() != limbs.len() {
             // hanging as sewn; swept back along the seat if she's sitting; on top of whatever she's lying on
             for (s, def) in self.panels.iter_mut().zip(&d.panels) {
-                s.p = s.pressed(def, &body, ground, sit, &thighs(d, &limbs, def.cols <= BANNER));
+                s.p = s.pressed(def, &body, ground, sit, overturned(&body, ground), &thighs(d, &limbs, def.cols <= BANNER));
                 s.iron = 0.0;
                 // a banner starts in front of her legs, however they're bent: bring it back from well in
                 // front of her until it touches them
@@ -870,7 +908,7 @@ impl Cloth {
                 s.prev = s.p.clone();
                 s.shown = s.p.clone();
                 s.eased.clear();
-                (s.speed, s.late, s.held) = (0.0, false, 0.0);
+                (s.speed, s.late, s.held, s.spread, s.tried) = (0.0, false, 0.0, 0.0, false);
             }
             self.plates.iter_mut().for_each(|p| *p = None);
             self.solid.start = true;
@@ -879,6 +917,7 @@ impl Cloth {
             self.body = body;
             self.fresh = false;
             self.still = 0.0;
+            self.over = (overturned(&body, ground), 0.0);
         }
         // (when she lies down her clothes keep more of their shape, or they'd fall in a heap beside her)
         let lying = if ground.is_some() { smooth((0.75 - body.y_axis.y) / 0.35) } else { 0.0 };
@@ -931,6 +970,22 @@ impl Cloth {
             let c = c * ground.map_or(1.0, |y| smooth((body.w_axis.y + low - y) / 0.06));
             c * (1.0 - sit) * (1.0 - lying) * smooth((body.y_axis.y - 0.80) / 0.15)
         };
+        {
+            let (at, v) = &mut self.over;
+            // (drawn there like a weight on a soft spring that doesn't swing past)
+            const SOON: f32 = 9.0;
+            let n = (dt / 0.01).ceil().max(1.0);
+            for _ in 0..n as usize {
+                *v += ((overturned(&body, ground) - *at) * SOON * SOON - 2.0 * SOON * *v) * (dt / n);
+                *at = (*at + *v * (dt / n)).clamp(0.0, 1.0);
+            }
+            // (on her feet again there's no more of it)
+            if ground.is_some() {
+                (*at, *v) = (0.0, 0.0);
+            }
+        }
+        let over = self.over.0;
+        self.turning = if over > 0.01 && over < 0.99 { 1.5 } else { (self.turning - dt).max(0.0) };
         for k in 1..=steps {
             let t = k as f32 / steps as f32;
             let now: Vec<Limb> = self.limbs.iter().zip(&limbs).map(|(a, b)| a.mix(b, t)).collect();
@@ -945,6 +1000,7 @@ impl Cloth {
                 for c in 0..cols {
                     s.pins[c] = at(s.rest[c]);
                 }
+                let fall = (over > 0.0 && !def.stiff).then(|| s.fallen(def, &body, &s.pins, over));
                 let goal = (sit > 0.0).then(|| s.seated(def, &body, &s.pins, ground.unwrap_or(0.0) + def.margin * 0.5, &on_lap));
                 for i in 0..s.p.len() {
                     if i < cols || def.nodes[i] == NONE {
@@ -961,11 +1017,15 @@ impl Cloth {
                     if let Some(g) = &goal {
                         shape = shape.lerp((g[i] - s.p[i]).clamp_length_max(0.06) * 420.0, sit);
                     }
+                    // (upside down nothing holds it up: it's only kept tidy as it falls)
+                    if let Some(f) = &fall {
+                        shape = shape.lerp((f[i] - s.p[i]).clamp_length_max(0.05) * 90.0, over);
+                    }
                     // the further it's thrown from how it hangs, the slower it goes on, and the more it's drawn back: it
                     // comes to rest softly instead of being stopped
                     let mut v = v;
                     let e = sewn - s.p[i];
-                    let far = if def.stiff || ground.is_some() { 0.0 } else { (e.length() / (s.drop[i] - s.drop[i - cols]).max(0.01) - 0.7).clamp(0.0, 1.0) };
+                    let far = if def.stiff || ground.is_some() { 0.0 } else { (1.0 - over) * (e.length() / (s.drop[i] - s.drop[i - cols]).max(0.01) - 0.7).clamp(0.0, 1.0) };
                     if far > 0.0 {
                         let back = e.normalize_or_zero();
                         let away = (v - (s.p[i - cols] - s.prev[i - cols])).dot(back).min(0.0);
@@ -1161,7 +1221,7 @@ impl Cloth {
                 s.iron = 0.0;
                 continue;
             }
-            let flat = s.pressed(def, &body, ground, sit, limbs);
+            let flat = s.pressed(def, &body, ground, sit, over, limbs);
             // as little as will do; it isn't let go again while that would only bring the fault back
             let tries = [eased, s.iron].into_iter().chain((1..=32).map(|k| s.iron + k as f32 * 0.03125).take_while(|k| *k < 1.0)).chain([1.0]);
             let mut best: Option<(f32, Vec<Vec3>)> = None;
@@ -1182,8 +1242,22 @@ impl Cloth {
                     best = Some((1.0, old));
                 }
             }
-            // (even pressed flat it's in the way of itself: as sewn, then; but sitting, that would be right through the seat)
-            let (k, now) = best.unwrap_or_else(|| (1.0, if sit > 0.5 { flat.clone() } else { s.rest.iter().map(|q| body.transform_point3(*q)).collect() }));
+            // (even pressed flat it's in the way of itself: as sewn, then; but sitting, that would be right through the
+            // seat, and upside down it would stand up: spread out round her, or hanging)
+            let (k, now) = best.unwrap_or_else(|| {
+                let sewn = || s.rest.iter().map(|q| body.transform_point3(*q)).collect::<Vec<Vec3>>();
+                if sit > 0.5 {
+                    return (1.0, flat.clone());
+                }
+                if over > 0.0 && !def.stiff {
+                    let pins: Vec<Vec3> = s.rest[..def.cols].iter().map(|q| body.transform_point3(*q)).collect();
+                    let ways = [over, 0.5, if over > 0.5 { 1.0 } else { 0.0 }, 0.35, 0.65];
+                    if let Some(q) = ways.iter().map(|o| s.fallen(def, &body, &pins, *o)).find(|q| fine(s, q)) {
+                        return (1.0, q);
+                    }
+                }
+                (1.0, sewn())
+            });
             if k > eased {
                 s.wait = 0.6;
             }
@@ -1206,11 +1280,22 @@ impl Cloth {
                 continue;
             }
             let was: Vec<Vec3> = s.eased.iter().map(|q| body.transform_point3(*q)).collect();
-            let want = s.drawn.as_ref().unwrap_or(&s.shown);
+            // (as often as it likes while she's going over; once she hangs or stands, only one more time)
+            s.tried &= over <= 0.01 || over >= 0.99;
+            if s.held > 0.25 && !s.tried && self.turning > 0.0 {
+                (s.spread, s.held, s.tried) = (SPREAD, 0.0, true);
+            }
+            s.spread -= dt;
+            let aside = (s.spread > 0.0).then(|| {
+                let pins: Vec<Vec3> = s.rest[..def.cols].iter().map(|q| body.transform_point3(*q)).collect();
+                s.fallen(def, &body, &pins, 0.5)
+            });
+            let want = aside.as_ref().or(s.drawn.as_ref()).unwrap_or(&s.shown);
             let far = (def.cols..want.len()).filter(|i| def.nodes[*i] != NONE).map(|i| (want[i] - was[i]).length()).fold(0.0, f32::max);
             let most = (s.speed + 90.0 * dt) * dt;
             s.late = far > if ground.is_some() { 0.04 } else if s.late { 0.015 } else { most.max(0.02) };
             if !s.late {
+                s.tried = false;
                 continue;
             }
             let k = (most / far).min(1.0 - (-if ground.is_some() { 20.0 } else { 10.0 } * dt).exp());
@@ -1226,13 +1311,14 @@ impl Cloth {
             let ks = [k, 0.6 * k];
             // (straight there; or else by way of how it hangs when nothing's the matter)
             let to = try_all(want, false, &ks).or_else(|| try_all(want, true, &ks)).or_else(|| {
-                let flat = s.pressed(def, &body, ground, sit, &thighs(d, &limbs, def.cols <= BANNER));
+                let flat = s.pressed(def, &body, ground, sit, over, &thighs(d, &limbs, def.cols <= BANNER));
                 try_all(&flat, false, &[k, 0.6 * k, 0.3 * k])
             });
             // (or point by point, each only as far as it can go: but not for ever, if it's caught)
             let held = if to.is_some() { (s.held - dt).max(0.0) } else { s.held + dt };
             let to = to.or_else(|| {
-                (held < 0.35).then(|| {
+                // (after that, it has all the time it needs)
+                (held < if s.tried { 1.5 } else { 0.35 }).then(|| {
                     let mut now = was.clone();
                     now[..def.cols].copy_from_slice(&want[..def.cols]);
                     for i in def.cols..now.len() {
@@ -1251,9 +1337,32 @@ impl Cloth {
                     now
                 })
             }).filter(|q| fine(q)).or_else(|| try_all(want, false, &[2.0 * k, 3.0 * k]));
+            let stay = (to.is_none() && self.turning > 0.0 && held < 1.5).then(|| {
+                let mut now = was.clone();
+                now[..def.cols].copy_from_slice(&want[..def.cols]);
+                now
+            });
+            // (or what's pushed it out of her has left it in a tangle: as little as will do to be free of that again)
+            let stay = stay.and_then(|q| {
+                let goals: Vec<Vec<Vec3>> = [0.5, over, 0.0, 1.0].iter().map(|o| s.fallen(def, &body, &want[..def.cols], *o)).collect();
+                let tries = [0.01, 0.03, 0.06, 0.1, 0.15, 0.2, 0.3, 0.4, 0.55, 0.7, 0.85].into_iter().flat_map(|k| goals.iter().map(move |g| (g, k)).collect::<Vec<_>>());
+                let moved = tries.flat_map(|(g, k)| {
+                    let mut a = turned(&q, g, def.cols, k);
+                    let mut b: Vec<Vec3> = q.iter().zip(g).map(|(a, b)| a.lerp(*b, k)).collect();
+                    a[..def.cols].copy_from_slice(&want[..def.cols]);
+                    b[..def.cols].copy_from_slice(&want[..def.cols]);
+                    [a, b]
+                });
+                std::iter::once(q.clone()).chain(moved).find(|q| fine(q))
+            });
             s.held = held;
             if to.is_some() {
                 s.drawn = to;
+            } else if let Some(now) = stay {
+                // (no way on just now: it waits, and then tries the other way)
+                s.drawn = Some(now);
+                // (not done yet)
+                self.turning = self.turning.max(0.3);
             }
         }
         if !plain {

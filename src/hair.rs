@@ -37,6 +37,9 @@ struct Strand {
     air: f32,
     /// how close it lies to things
     thick: f32,
+    /// the spring group it's from, if that's a braid: it keeps off the balls that come with that (the hair it
+    /// hangs from), too
+    braid: Option<usize>,
     /// how long it's been out of place while she's calm (s), and how much it's being drawn back (0..1)
     astray: f32,
     comb: f32,
@@ -121,7 +124,7 @@ impl Hair {
         let at = |n: usize| world[n].w_axis.truncate();
         let mut strands = Vec::new();
         let mut of_hair = vec![false; m.nodes.len()];
-        for g in &m.springs {
+        for (gi, g) in m.springs.iter().enumerate() {
             for &root in g.roots.iter().filter(|r| is_hair(m, **r) && m.nodes[**r].parent == Some(head)) {
                 let mut beads: Vec<Bead> = Vec::new();
                 let mut n = root;
@@ -146,26 +149,35 @@ impl Hair {
                     let below = |j: usize| if j < k { dirs[j] * (k - j) as f32 } else { Vec3::ZERO };
                     b.styled = dirs[i];
                     b.pull = (below(i) - below(i + 1)) * GRAVITY;
-                    b.hold = 900.0 * g.stiffness.clamp(0.2, 1.2) * (-s / reach).exp() + 5.0;
+                    b.hold = g.root.unwrap_or(900.0 * g.stiffness.clamp(0.2, 1.2)) * (-s / reach).exp() + if g.root.is_some() { 1.0 } else { 5.0 };
                     s += b.len;
                 }
-                strands.push(Strand { beads, air: 3.0 + 6.0 * short, thick: g.hit_radius.clamp(0.004, 0.02), astray: 0.0, comb: 0.0, rest: 0.0 });
+                strands.push(Strand { beads, air: 3.0 + 6.0 * short, thick: g.hit_radius.clamp(0.004, if g.root.is_some() { 0.06 } else { 0.02 }), braid: g.root.map(|_| gi), astray: 0.0, comb: 0.0, rest: 0.0 });
             }
         }
         if strands.is_empty() {
             return None;
         }
-        let parts = body(m, world, head, &of_hair);
+        let mut parts = body(m, world, head, &of_hair);
+        // (which braid a part is for: the others don't know of it)
+        let mut only: Vec<Option<usize>> = vec![None; parts.len()];
+        for (gi, g) in m.springs.iter().enumerate().filter(|(_, g)| g.root.is_some()) {
+            for &(c, r) in g.collider_groups.iter().filter_map(|&c| m.colliders.get(c)).filter(|c| c.node == head).flat_map(|c| &c.spheres) {
+                parts.push(Part { node: head, a: c, ra: r, b: c + Vec3::Y * 1e-4, rb: r, arm: false });
+                only.push(Some(gi));
+            }
+        }
         let limbs: Vec<Limb> = parts.iter().map(|p| Limb { a: world[p.node].transform_point3(p.a), ra: p.ra, b: world[p.node].transform_point3(p.b), rb: p.rb }).collect();
         let room = strands
             .iter()
-            .flat_map(|s| s.beads.iter().map(|b| (b.p, s.thick)))
-            .map(|(p, thick)| {
+            .flat_map(|s| s.beads.iter().map(|b| (b.p, s.thick, s.braid)))
+            .map(|(p, thick, braid)| {
                 limbs
                     .iter()
-                    .map(|l| {
+                    .zip(&only)
+                    .map(|(l, of)| {
                         let (c, r) = l.near(p);
-                        thick.min((p - c).length() - r)
+                        if of.is_some() && *of != braid { -r } else { thick.min((p - c).length() - r) }
                     })
                     .collect()
             })
@@ -174,14 +186,15 @@ impl Hair {
             .iter()
             .flat_map(|s| {
                 let mut from = at(s.beads[0].node);
-                s.beads.iter().map(|b| (std::mem::replace(&mut from, b.p), b.p, s.thick)).collect::<Vec<_>>()
+                s.beads.iter().map(|b| (std::mem::replace(&mut from, b.p), b.p, s.thick, s.braid)).collect::<Vec<_>>()
             })
-            .map(|(a, b, thick)| {
+            .map(|(a, b, thick, braid)| {
                 limbs
                     .iter()
-                    .map(|l| {
+                    .zip(&only)
+                    .map(|(l, of)| {
                         let (x, y) = crate::contact::between(a, b, l.a, l.b);
-                        thick.min((x - y).length() - l.near(y).1)
+                        if of.is_some() && *of != braid { -l.near(y).1 } else { thick.min((x - y).length() - l.near(y).1) }
                     })
                     .collect()
             })
@@ -581,7 +594,7 @@ fn body(m: &Model, world: &[Mat4], head: usize, of_hair: &[bool]) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use crate::{anim, rig::Rig};
-    use glam::{Quat, Vec3};
+    use glam::{Mat4, Quat, Vec3};
 
     fn worn() -> Option<crate::model::Model> {
         crate::model::load(&std::env::var("MEDEA_TEST_MODEL").unwrap_or("/home/claude/work/Medea.vrm".into())).ok()
@@ -589,6 +602,44 @@ mod tests {
 
     /// Standing still, hair hangs as it was styled, and comes to rest. After a sudden sideways jolt it
     /// swings, stays out of her body, and settles again. At any frame rate.
+    /// A heavy braid hangs down from the nape when she's upside down: none of it stands up along her back.
+    #[test]
+    fn braid_falls_when_she_is_upside_down() {
+        let path = std::env::var("MEDEA_TEST_MODEL").unwrap_or_default();
+        let Ok(m) = crate::model::load(&path) else { return };
+        let roots: Vec<usize> = m.springs.iter().filter(|g| g.root.is_some()).flat_map(|g| g.roots.iter().copied()).collect();
+        if roots.is_empty() {
+            return;
+        }
+        let mut rig = crate::rig::Rig::new(&m);
+        let met = crate::anim::metrics(&m, &rig);
+        let fps = 60.0;
+        for k in 0..(6.0 * fps) as usize {
+            let t = k as f32 / fps;
+            let p = crate::anim::idle(t, (0.0, 0.0));
+            rig.reset_pose(&m);
+            crate::anim::apply(&m, &mut rig, &p);
+            // (turned over sideways within a second)
+            let over = Quat::from_rotation_z(std::f32::consts::PI * (t - 1.0).clamp(0.0, 1.0));
+            rig.root = Mat4::from_translation(Vec3::Y * 3.0) * Mat4::from_quat(over) * crate::anim::place_standing(&m, p.offset, 10.0, Quat::IDENTITY, p.body, met.hips_h);
+            rig.update_world(&m);
+            if k == 0 {
+                rig.reset_springs();
+            }
+            rig.simulate_springs(&m, 1.0 / fps);
+        }
+        for &root in &roots {
+            let mut n = root;
+            let mut leans = Vec::new();
+            while let Some(&c) = m.nodes[n].children.first() {
+                leans.push((rig.pos(c) - rig.pos(n)).angle_between(Vec3::NEG_Y).to_degrees());
+                n = c;
+            }
+            println!("upside down, {} leans from straight down by {leans:.0?} degrees", m.nodes[root].name);
+            assert!(leans.iter().all(|a| *a < 45.0), "her braid stands up: {leans:.0?}");
+        }
+    }
+
     #[test]
     fn hair_hangs_swings_and_settles() {
         let Some(m) = worn() else { return };

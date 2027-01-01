@@ -168,12 +168,15 @@ A grid marked `open` is a robe that's open in front: when she sits, all of it is
 `swept` lists single columns that do so, such as the long tails of a coat that's short in front.
 `hold` makes long clothes go back to the shape they were made in once she's upright and calm; as soon as she moves
 they let go and flow. Spring bones can do the same (`deskMateHold`, and `deskMateHang` for which way each one points).
+Held upside down, loose clothes fall the other way.
 While any avatar sits, the part of her inside the window is never drawn over it.
 
 **Hair:** every lock is a strand with weight (`src/hair.rs`): stiff at the scalp, limp at the tip. It swings
 and trails when she moves, slides over her shoulders and back, and lies on what she's lying on. A swing dies away after one
 move instead of bouncing on. Works with the hair spring bones of any VRM. (Hair that stands on end has bones
-named `Spike`: it goes with the head.)
+named `Spike`: it goes with the head.) A heavy braid bends right from the nape: `deskMateRoot` on its
+group of spring bones says how firmly it's held there. It lies on the hair it
+hangs from, which is given as that group's colliders.
 
 **Hat:** one with bones of its own sits loose on the head (`src/hat.rs`): it hops a little and leans when she moves, its brim flaps and its
 tip sways, and the brim folds up out of the way of her hands and of whatever she's lying on. Petted, she's petted on the
