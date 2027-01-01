@@ -123,6 +123,9 @@ struct SpringChain {
     /// her chest: it swings as this app does it, the same on every avatar (see `BOUNCE`)
     chest: bool,
     joints: Vec<SpringJoint>,
+    /// how calm what it hangs from is, 0..1, and where that was (see `SpringGroup::hold`)
+    calm: f32,
+    was: Option<Vec3>,
 }
 
 /// How her chest moves: how quickly it swings (radians a second: a little quicker than her steps, so that they
@@ -247,7 +250,7 @@ impl Rig {
                 // every descendant joint becomes a simulated joint, chains follow first children
                 let mut stack = vec![root];
                 while let Some(j) = stack.pop() {
-                    let mut chain = SpringChain { group: gi, chest: is_chest(&m.nodes[j].name), joints: Vec::new() };
+                    let mut chain = SpringChain { group: gi, chest: is_chest(&m.nodes[j].name), joints: Vec::new(), calm: 1.0, was: None };
                     let mut cur = j;
                     loop {
                         let kids = &m.nodes[cur].children;
@@ -294,6 +297,7 @@ impl Rig {
             c.reset();
         }
         for ch in &mut self.springs {
+            (ch.calm, ch.was) = (1.0, None);
             for j in &mut ch.joints {
                 let t = self.world[j.node].transform_point3(j.axis * j.length);
                 j.prev = t;
@@ -372,10 +376,25 @@ impl Rig {
             self.spring_t = (self.spring_t - due / 60.0).max(0.0);
             ((due as usize).min(4), 1.0 / 60.0)
         };
-        for _ in 0..steps {
+        // (cloth that hangs in a shape of its own hangs in it as she stands, whichever way she faces)
+        let upright = m.humanoid.get("hips").map_or(Quat::IDENTITY, |&n| self.world[n].to_scale_rotation_translation().1.normalize());
+        let up = (((upright * Vec3::Y).y - 0.80) / 0.15).clamp(0.0, 1.0);
+        for step in 0..steps {
             for ci in 0..self.springs.len() {
                 let g = &m.springs[self.springs[ci].group];
                 let chest = self.springs[ci].chest;
+                let firm = if g.hold > 0.0 {
+                    let top = self.pos(self.springs[ci].joints[0].node);
+                    let ch = &mut self.springs[ci];
+                    // (she's moved once for all of these steps)
+                    if step == 0 {
+                        let pace = ch.was.replace(top).map_or(0.0, |w| (top - w).length() / (steps as f32 * h));
+                        ch.calm = crate::cloth::calmer(ch.calm, pace, steps as f32 * h);
+                    }
+                    ch.calm * ch.calm * (3.0 - 2.0 * ch.calm) * up
+                } else {
+                    0.0
+                };
                 // (a hand on her hat holds the top of it still)
                 let held = if crate::hat::is_hat(&m.nodes[self.springs[ci].joints[0].node].name) { self.petted } else { 0.0 };
                 for ji in 0..self.springs[ci].joints.len() {
@@ -390,8 +409,13 @@ impl Rig {
                     let rest = self.bent.get(&node).map_or(m.nodes[node].r, |b| *b * m.nodes[node].r);
                     let head = self.pos(node);
                     let (stiffness, drag, gravity) = if chest { (BOUNCE.0 * BOUNCE.0 * length / 60.0, BOUNCE.1, 0.0) } else { (g.stiffness * (1.0 + 9.0 * held), g.drag + (0.75 - g.drag).max(0.0) * held, g.gravity_power) };
+                    let drag = drag + (0.80 - drag).max(0.0) * firm;
                     let inertia = (cur - prev) * (1.0 - drag);
                     let stiff = parent_rot * rest * axis * (stiffness * h);
+                    let stiff = match g.hang.get(&node) {
+                        Some(d) if firm > 0.0 => stiff.lerp(upright * *d * (g.hold * h), firm),
+                        _ => stiff,
+                    };
                     let ext = g.gravity_dir * (gravity * h);
                     let mut next = cur + inertia + stiff + ext;
                     next = head + (next - head).normalize_or(axis) * length;
@@ -662,6 +686,77 @@ mod tests {
             }
             println!("{fps} fps: hopping {:.1} mm, walking {:.1} mm, standing still {:.2} mm", most[1] * 1000.0, most[3] * 1000.0, most[0] * 1000.0);
             assert!((0.006..0.035).contains(&most[1]) && (0.006..0.025).contains(&most[3]) && most[0] < 0.001, "her chest: {most:?}");
+        }
+    }
+
+    /// Long clothes that hold their shape have it while she stands, flow when she's off, and go back to it
+    /// without a jerk once she's stopped.
+    #[test]
+    fn long_clothes_hold_their_shape_and_flow() {
+        let path = std::env::var("MEDEA_TEST_MODEL").unwrap_or_default();
+        let Ok(m) = crate::model::load(&path) else { return };
+        let Some(p) = m.cloth.as_ref().and_then(|c| c.panels.iter().find(|p| p.hold > 0.0)) else { return };
+        let hips = m.humanoid["hips"];
+        let rest = m.rest_world();
+        // the lower half of her skirt's tails, and the ends of what hangs from her sleeve
+        let tails: Vec<usize> = (p.cols * p.rows / 2..p.nodes.len()).filter(|i| p.swept.contains(&(i % p.cols))).map(|i| p.nodes[i]).filter(|n| *n != crate::cloth::NONE).collect();
+        let sleeve: Vec<usize> = m.springs.iter().filter(|g| g.hold > 0.0).flat_map(|g| g.hang.keys().copied()).collect();
+        for fps in [30.0f32, 60.0, 144.0] {
+            let mut rig = Rig::new(&m);
+            let met = crate::anim::metrics(&m, &rig);
+            let (mut x, mut pace) = (0.0f32, 0.0f32);
+            let mut was: Vec<Vec3> = Vec::new();
+            let mut v_was: Vec<Vec3> = Vec::new();
+            // how far off its shape (on average, m) as she stands, goes and stands again, and the worst jerk on the way back
+            let (mut off, mut n, mut jerk, mut back) = ([[0.0f32; 2]; 3], [0.0f32; 3], 0.0f32, None);
+            for k in 0..(9.0 * fps) as usize {
+                let t = k as f32 / fps;
+                let to = if (3.0..5.0).contains(&t) { 1.1 } else { 0.0 };
+                pace += (to - pace) * (1.0 - (-9.0 / fps).exp());
+                let d = Vec3::X * pace / fps;
+                x += d.x;
+                let pose = crate::anim::idle(t, (0.0, 0.0));
+                rig.reset_pose(&m);
+                crate::anim::apply(&m, &mut rig, &pose);
+                rig.ground = Some(0.0);
+                rig.root = crate::anim::place_standing(&m, Vec3::X * x + pose.offset, 80.0, Quat::IDENTITY, pose.body, met.hips_h);
+                rig.update_world(&m);
+                if k == 0 {
+                    rig.reset_springs();
+                } else {
+                    rig.carry_springs(d, 0.5, 1.0 / fps);
+                }
+                rig.simulate_springs(&m, 1.0 / fps);
+                let (now, home) = (rig.world[hips].inverse(), rest[hips].inverse());
+                let miss = |v: &[usize]| v.iter().map(|&i| (now.transform_point3(rig.pos(i)) - home.transform_point3(rest[i].w_axis.truncate())).length()).sum::<f32>() / v.len().max(1) as f32;
+                // (the sleeve hangs from an arm that isn't where it was: by the way it points)
+                let turn = now.to_scale_rotation_translation().1;
+                let bend = m.springs.iter().flat_map(|g| &g.hang).map(|(&i, d)| turn.mul_vec3(rig.pos(m.nodes[i].children[0]) - rig.pos(i)).normalize_or_zero().angle_between(*d)).sum::<f32>() / sleeve.len().max(1) as f32;
+                let phase = if (2.0..3.0).contains(&t) { 0 } else if (4.0..5.0).contains(&t) { 1 } else if t > 8.0 { 2 } else { 9 };
+                if phase < 3 {
+                    off[phase][0] += miss(&tails);
+                    off[phase][1] += bend;
+                    n[phase] += 1.0;
+                }
+                let at: Vec<Vec3> = tails.iter().chain(&sleeve).map(|&i| now.transform_point3(rig.pos(i))).collect();
+                if !was.is_empty() {
+                    let v: Vec<Vec3> = at.iter().zip(&was).map(|(a, b)| (*a - *b) * fps).collect();
+                    if t > 5.6 && !v_was.is_empty() {
+                        jerk = v.iter().map(|v| v.length()).fold(jerk, f32::max);
+                        if back.is_none() && miss(&tails) < 0.04 {
+                            back = Some(t - 5.0);
+                        }
+                    }
+                    v_was = v;
+                }
+                was = at;
+            }
+            let a = |i: usize, j: usize| off[i][j] / n[i];
+            println!("{fps} fps: skirt tails off their shape by {:.1} cm standing, {:.1} going, {:.1} standing again (back after {:.1} s, at most {jerk:.2} m/s); sleeve turned {:.0}, {:.0}, {:.0} degrees", a(0, 0) * 100.0, a(1, 0) * 100.0, a(2, 0) * 100.0, back.unwrap_or(9.0), a(0, 1).to_degrees(), a(1, 1).to_degrees(), a(2, 1).to_degrees());
+            assert!(a(0, 0) < 0.035 && a(2, 0) < 0.035, "her skirt doesn't keep its shape");
+            assert!(a(1, 0) > a(0, 0) * 1.8 && a(1, 0) > 0.04, "her skirt doesn't flow");
+            assert!(a(0, 1) < 0.16 && a(2, 1) < 0.16 && a(1, 1) > 0.30, "her sleeve: {off:?}");
+            assert!(jerk < 1.0, "it snaps back: {jerk:.2} m/s");
         }
     }
 

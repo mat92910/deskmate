@@ -137,12 +137,12 @@ Whether she stands or sits only changes when you move her. She never sits down o
 screen runs off the nearest side; the new one leans in from that same side for a look round, then walks
 on and waves. She keeps the same size, and it's remembered for next time. (If she's hidden, she changes
 out of sight and stays hidden.) The list is every `.vrm` file in
-`~/.local/share/deskmate`; the installer puts Medea, Sora and Joeph there, and any other VRM 0.x
+`~/.local/share/deskmate`; the installer puts Medea, Sora, Joeph and Erune there, and any other VRM 0.x
 model you drop in shows up by itself, named after its file. From a terminal: `deskmate --avatar`
 lists them, `deskmate --avatar Sora` switches. Her launcher's right-click menu lists the avatars
 that were there when the installer last ran, so run it again after adding one.
 
-**Whose they are:** Medea, Sora and Joeph are mat92910's own. They come with the app for your own use: please don't pass
+**Whose they are:** Medea, Sora, Joeph and Erune are mat92910's own. They come with the app for your own use: please don't pass
 them on or sell them.
 
 **Materials:** the avatars are lit as real metal, cloth, leather, hair and skin, with reflections and
@@ -165,6 +165,9 @@ A grid marked `stiff` is armour instead: rows of metal plates, each hinged to th
 whole length off her legs (`thick`: how far each reaches in towards them).
 A skirt that goes all the way round is sewn shut where its two ends meet.
 A grid marked `open` is a robe that's open in front: when she sits, all of it is swept back along the seat.
+`swept` lists single columns that do so, such as the long tails of a coat that's short in front.
+`hold` makes long clothes go back to the shape they were made in once she's upright and calm; as soon as she moves
+they let go and flow. Spring bones can do the same (`deskMateHold`, and `deskMateHang` for which way each one points).
 While any avatar sits, the part of her inside the window is never drawn over it.
 
 **Hair:** every lock is a strand with weight (`src/hair.rs`): stiff at the scalp, limp at the tip. It swings

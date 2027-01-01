@@ -117,6 +117,10 @@ pub struct SpringGroup {
     pub hit_radius: f32,
     pub roots: Vec<usize>,
     pub collider_groups: Vec<usize>,
+    /// cloth that hangs in a shape of its own: how firmly it goes back to that while what it hangs from is calm
+    /// (like `stiffness`; 0: it doesn't), and which way each bone points then, as she stands upright
+    pub hold: f32,
+    pub hang: HashMap<usize, Vec3>,
 }
 
 pub struct ColliderGroup {
@@ -544,6 +548,17 @@ pub fn load(path: &str) -> Result<Model> {
                 gravity_dir: Vec3::new(f(&gd, "x", 0.0), f(&gd, "y", -1.0), -f(&gd, "z", 0.0)),
                 drag: f(g, "dragForce", 0.4),
                 hit_radius: f(g, "hitRadius", 0.02),
+                hold: f(g, "deskMateHold", 0.0),
+                hang: g
+                    .get("deskMateHang")
+                    .and_then(|x| x.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| {
+                        let v = |i: usize| x.get(i).and_then(|y| y.as_f64()).map(|y| y as f32);
+                        Some((x.get(0)?.as_u64()? as usize, Vec3::new(v(1)?, v(2)?, v(3)?).normalize_or(Vec3::NEG_Y)))
+                    })
+                    .collect(),
                 roots: g
                     .get("bones")
                     .and_then(|b| b.as_array())

@@ -8,7 +8,7 @@ import hashlib,json,os,re,shutil,subprocess,sys,tempfile
 REPO='mat92910/deskmate'; PAGE=os.environ.get('PAGE',f'https://github.com/{REPO}/releases')
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..'))
 a=sys.argv[1:]; dry=a.pop(1) if a and a[0]=='--dry' else None; a=[x for x in a if x!='--dry']; news=a[0] if a else sys.exit('say what is new')
-V=re.search(r'^version = "(.*?)"',open('Cargo.toml').read(),re.M)[1]; OUT='To send to friends'; NAMES=['Medea','Sora','Joeph']
+V=re.search(r'^version = "(.*?)"',open('Cargo.toml').read(),re.M)[1]; OUT='To send to friends'; NAMES=['Medea','Sora','Joeph','Erune']
 sha=lambda p:hashlib.sha256(open(p,'rb').read()).hexdigest()
 gh=lambda *x:subprocess.run(['gh',*x,'-R',REPO],check=True,capture_output=True,text=True).stdout
 packs=[f'{OUT}/deskmate-{V}-linux.tar.gz',f'{OUT}/deskmate-{V}-windows.zip']; apps={s:f'{OUT}/for updates/deskmate-{V}-{s}-app.tar.gz' for s in('linux','windows')}

@@ -27,6 +27,12 @@ pub struct Panel {
     pub thick: Vec<f32>,
     /// an open robe: all of it is swept back along the seat when she sits, none of it stays on her lap
     pub open: bool,
+    /// columns that never stay on her lap, however far round to the front they start: the long tails of a coat
+    /// go straight back behind her when she sits
+    pub swept: Vec<usize>,
+    /// how firmly it goes back to the shape it was made in once she's upright and calm (1/s², 0: it just hangs).
+    /// As soon as she moves it lets go, and the cloth flows as ever
+    pub hold: f32,
 }
 
 pub const NONE: usize = usize::MAX;
@@ -140,7 +146,7 @@ impl ClothDef {
                 return None;
             }
             let cuts = p.get("cuts").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| Some((x.get(0)?.as_u64()? as usize, x.get(1)?.as_u64()? as usize))).collect();
-            d.panels.push(Panel { cols, rows: nodes.len() / cols, nodes, margin: num(&p, "margin"), cuts, stiff: p.get("stiff").and_then(|x| x.as_bool()).unwrap_or(false), open: p.get("open").and_then(|x| x.as_bool()).unwrap_or(false), thick: p.get("thick").and_then(|x| x.as_array()).into_iter().flatten().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect() });
+            d.panels.push(Panel { cols, rows: nodes.len() / cols, nodes, margin: num(&p, "margin"), hold: num(&p, "hold"), cuts, stiff: p.get("stiff").and_then(|x| x.as_bool()).unwrap_or(false), open: p.get("open").and_then(|x| x.as_bool()).unwrap_or(false), swept: p.get("swept").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_u64().map(|x| x as usize)).collect(), thick: p.get("thick").and_then(|x| x.as_array()).into_iter().flatten().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect() });
         }
         for p in list("plates") {
             let points = p.get("points")?.as_array()?.iter().map(v3).collect();
@@ -163,7 +169,12 @@ impl ClothDef {
         let at = |n: usize| rest[n].w_axis.truncate();
         let shut = |p: &Panel| (at(p.nodes[0]) - at(p.nodes[p.cols - 1])).length() < 1e-3;
         let p = self.panels.iter().find(|p| p.cols > BANNER && !p.stiff && !p.open && shut(p))?;
-        let hem: Vec<f32> = p.nodes[p.nodes.len() - p.cols..].iter().filter(|n| **n != NONE).map(|&n| at(n).y).collect();
+        // (what trails behind her as tails doesn't make a short skirt a long one; a short column ends before the last row)
+        let hem: Vec<f32> = if p.swept.is_empty() {
+            p.nodes[p.nodes.len() - p.cols..].iter().filter(|n| **n != NONE).map(|&n| at(n).y).collect()
+        } else {
+            (0..p.cols).filter(|c| !p.swept.contains(c)).filter_map(|c| (0..p.rows).map(|r| p.nodes[r * p.cols + c]).filter(|n| *n != NONE).next_back()).map(|n| at(n).y).collect()
+        };
         Some((hem.iter().sum::<f32>() / hem.len().max(1) as f32, hem.iter().copied().fold(f32::MAX, f32::min)))
     }
 
@@ -298,6 +309,8 @@ pub struct Cloth {
     fresh: bool,
     /// how long she's hardly moved (s)
     still: f32,
+    /// how calm she is, 0..1, for clothes that hold their shape then (see `Panel::hold`)
+    calm: f32,
     /// how far she was carried since the last step, and how long that step's parts were (s)
     carried: Vec3,
     h: f32,
@@ -409,6 +422,14 @@ const BANNER: usize = 4;
 const GRAVITY: f32 = 9.8;
 const STEP: f32 = 1.0 / 120.0;
 
+/// How calm she is (0..1) after another `dt`, moving at `pace` (m/s): it's gone at once when she sets off, and
+/// comes back gently when she stops.
+pub fn calmer(calm: f32, pace: f32, dt: f32) -> f32 {
+    let x = ((pace - 0.10) / 0.40).clamp(0.0, 1.0);
+    let to = 1.0 - x * x * (3.0 - 2.0 * x);
+    calm + (to - calm) * (1.0 - (-dt * if to < calm { 9.0 } else { 2.2 }).exp())
+}
+
 /// Which way a column lies along the seat (`way`: degrees round from straight ahead), and sideways to that.
 fn ways(body: &Mat4, way: f32) -> (Vec3, Vec3) {
     let flat = Vec3::new(1.0, 0.0, 1.0);
@@ -417,9 +438,12 @@ fn ways(body: &Mat4, way: f32) -> (Vec3, Vec3) {
     (ahead * c + side * s, side * c - ahead * s)
 }
 
+/// How far out to the side a column that's swept back starts off (part of the way from straight back to where it hangs).
+const SWEEP: f32 = 0.36;
+
 /// Where the point `l` down a column belongs when she sits: down past her hip, round onto the seat
 /// (`floor`), and out along it.
-fn laid_at(body: &Mat4, pin: Vec3, way: f32, l: f32, floor: f32) -> Vec3 {
+fn laid_at(body: &Mat4, pin: Vec3, way: f32, l: f32, floor: f32, swept: bool) -> Vec3 {
     let fall = (pin.y - floor).max(0.0);
     let bend = fall.min(0.07);
     let (straight, turn) = (fall - bend, bend * std::f32::consts::FRAC_PI_2);
@@ -431,7 +455,9 @@ fn laid_at(body: &Mat4, pin: Vec3, way: f32, l: f32, floor: f32) -> Vec3 {
     } else {
         (bend + l - straight - turn, fall)
     };
-    Vec3::new(pin.x, pin.y - y, pin.z) + ways(body, way).0 * x
+    // (long tails: round her hip first, then straight back, so that they don't lie out to either side of her)
+    let near = if swept { x.min(0.22) } else { x };
+    Vec3::new(pin.x, pin.y - y, pin.z) + ways(body, way).0 * near + ways(body, 180.0 - (180.0 - way.abs()) * way.signum() * 0.25).0 * (x - near)
 }
 
 /// Turn from the frame made by (down, side) at rest to the one now.
@@ -540,7 +566,7 @@ impl PanelSim {
                 if k < 1.0 {
                     lap[c] = lap_next(lap[c], ways(body, over).0, self.drop[i] - self.drop[i - def.cols], limbs, def.margin);
                 }
-                lap[c].lerp(laid_at(body, pins[c], way, self.drop[i], floor), k)
+                lap[c].lerp(laid_at(body, pins[c], way, self.drop[i], floor, def.swept.contains(&c)), k)
             })
             .collect()
     }
@@ -698,9 +724,13 @@ impl Cloth {
                 let lap = !p.open && round.iter().any(|a| a.abs() < 35.0) && round.iter().all(|a| a.abs() < 120.0);
                 let lay = round
                     .iter()
-                    .map(|a| {
+                    .enumerate()
+                    .map(|(c, a)| {
                         if p.open {
                             return ((180.0 - (180.0 - a.abs()) * 0.48).copysign(*a), 1.0, 0.0);
+                        }
+                        if p.swept.contains(&c) {
+                            return ((180.0 - (180.0 - a.abs()) * SWEEP).copysign(*a), 1.0, 0.0);
                         }
                         let k = if banner || lap { 0.0 } else { ((a.abs() - 57.0) / 8.0).clamp(0.0, 1.0) };
                         ((180.0 - (180.0 - a.abs()).min(120.0) * 0.36).copysign(*a), k, a * 0.12)
@@ -779,7 +809,7 @@ impl Cloth {
             Solid { contacts: Contacts::new(tris, piece), at: sewn.clone(), sewn, start: true, trapped: Vec::new(), mixed: true, piece: of.clone(), over: over.clone(), out }
         };
         let (solid, seen) = (whole(false), whole(true));
-        Cloth { solid, seen, #[cfg(test)] short: 0.0, #[cfg(test)] plain: std::env::var_os("MEDEA_TEST_PLAIN").is_some(), panels, plates, lift: vec![0.0; d.plates.len()], limbs: Vec::new(), body: Mat4::IDENTITY, fresh: true, still: 0.0, carried: Vec3::ZERO, h: STEP }
+        Cloth { solid, seen, #[cfg(test)] short: 0.0, #[cfg(test)] plain: std::env::var_os("MEDEA_TEST_PLAIN").is_some(), panels, plates, lift: vec![0.0; d.plates.len()], limbs: Vec::new(), body: Mat4::IDENTITY, fresh: true, still: 0.0, calm: 1.0, carried: Vec3::ZERO, h: STEP }
     }
 
     /// Start again from how the clothes were cut (after a jump, or a change of size).
@@ -893,6 +923,14 @@ impl Cloth {
         #[cfg(not(test))]
         let plain = false;
         let plain = plain || self.panels.len() < 2;
+        // clothes that keep their shape do so while she's upright, and as long as it has room above the floor: not
+        // once she's on her way down to sit
+        let firm = {
+            let c = self.calm * self.calm * (3.0 - 2.0 * self.calm);
+            let low = self.panels.iter().zip(&d.panels).filter(|(_, p)| p.hold > 0.0).flat_map(|(s, _)| &s.rest).map(|q| q.y).fold(0.0, f32::min);
+            let c = c * ground.map_or(1.0, |y| smooth((body.w_axis.y + low - y) / 0.06));
+            c * (1.0 - sit) * (1.0 - lying) * smooth((body.y_axis.y - 0.80) / 0.15)
+        };
         for k in 1..=steps {
             let t = k as f32 / steps as f32;
             let now: Vec<Limb> = self.limbs.iter().zip(&limbs).map(|(a, b)| a.mix(b, t)).collect();
@@ -933,6 +971,14 @@ impl Cloth {
                         let away = (v - (s.p[i - cols] - s.prev[i - cols])).dot(back).min(0.0);
                         v -= back * (away * (1.0 - (-12.0 * far * h).exp()));
                         shape += back * (3.0 * far);
+                    }
+                    if def.hold > 0.0 && firm > 0.0 {
+                        let whole = body.transform_point3(s.rest[i]);
+                        let hold = def.hold * firm;
+                        shape += (sewn.lerp(whole, 0.7) - s.p[i]).clamp_length_max(0.10) * hold;
+                        // (against her, not against the room: it goes along when she does)
+                        let with = (whole - self.body.transform_point3(s.rest[i])) / steps as f32;
+                        v = with + (v - with) * (-1.5 * hold.sqrt() * h).exp();
                     }
                     s.prev[i] = s.p[i];
                     s.p[i] += v + (Vec3::NEG_Y * GRAVITY + shape) * (h * h);
@@ -1084,6 +1130,7 @@ impl Cloth {
         let went = std::mem::take(&mut self.carried);
         let far = |a: Vec3, b: Vec3| (a - went - b).length() / dt.max(1e-3);
         let pace = self.limbs.iter().zip(&limbs).map(|(a, b)| far(a.a, b.a).max(far(a.b, b.b))).fold(0.0, f32::max);
+        self.calm = calmer(self.calm, pace, dt);
         self.still = if pace > 0.05 { (self.still - dt * 6.0).max(0.0) } else { (self.still + dt).min(2.0) };
         let awake = 1.0 - ((self.still - 1.0) / 0.8).clamp(0.0, 1.0);
         let (slack, rate) = (0.0006 + 0.02 * (1.0 - awake), 0.6 + 59.4 * awake);
@@ -1135,8 +1182,8 @@ impl Cloth {
                     best = Some((1.0, old));
                 }
             }
-            // (even pressed flat it's in the way of itself: as sewn, then)
-            let (k, now) = best.unwrap_or_else(|| (1.0, s.rest.iter().map(|q| body.transform_point3(*q)).collect()));
+            // (even pressed flat it's in the way of itself: as sewn, then; but sitting, that would be right through the seat)
+            let (k, now) = best.unwrap_or_else(|| (1.0, if sit > 0.5 { flat.clone() } else { s.rest.iter().map(|q| body.transform_point3(*q)).collect() }));
             if k > eased {
                 s.wait = 0.6;
             }
